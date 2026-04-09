@@ -17,5 +17,3 @@ Why it's important: In a decentralized network, there is no "Admin" to verify us
 Detail: This is the most difficult role because they own the Async Event Loop. They use Tokio to orchestrate the other three modules. They manage the tokio::select! block that simultaneously listens for user keyboard input, incoming libp2p network events, and internal cryptographic verification results.
 
 Why it's important: Rust’s async runtime is powerful but brittle. If the Integrator doesn't manage lifetimes and thread-safety correctly, the app will deadlock or panic. They ensure that the UI stays responsive while the background network tasks are churning. They are the "glue" that prevents the project from being four disconnected libraries.
-
-The following interactive guide visualizes how these four roles interact to move a single message from your keyboard to a peer's screen.
