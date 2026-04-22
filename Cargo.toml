@@ -1,0 +1,15 @@
+[package]
+name = "FinalProject"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+alloy-primitives = "1.5.7"
+alloy-signer = "2.0.0"
+alloy-signer-local = "2.0.0"
+k256 = "0.13.0"
+tokio = "1.52.1"
+sqlx = { version = "=0.8.1", features = ["sqlite"] }
+rusqlite = "=0.32.1"
+rand = "0.10.1"
+serde = "1.0.228"
