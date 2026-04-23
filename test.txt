@@ -1,0 +1,1 @@
+{"payload":"poopybutt\n","addr":"0x08f507c349318be5d0f04520b6587e514cdbd7a3","signature":{"r":"0xd4934f553f4f27db98e62bd54e5c5fb229ced810d69364ce6b77c4e513563c65","s":"0x68d4323811924df06cd1d6c092d044ce88e00a311afa30b3a7fb57525b1acf04","yParity":"0x1","v":"0x1"}}
