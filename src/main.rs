@@ -29,6 +29,9 @@ async fn read_data (you: &mut User, data: Vec<u8>) -> Result<Message, Box<dyn Er
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>>  {
+
+    //user identity stored in indentity.key; this is their secret key.
+    //if DNE creates a secret key, if it does exist then loads from file.
     let signer = if fs::exists(IDENTITY)?{
         let bytes = fs::read(IDENTITY)?;
         let arr: [u8; 32] = bytes.try_into().expect("incorrect length");
@@ -39,20 +42,28 @@ async fn main() -> Result<(), Box<dyn Error>>  {
         fs::write(IDENTITY, signer.credential().to_bytes())?;
         signer
     };
+    //asks user for username to create user
+    //TODO: Startup sequence should involve contacting GCP STUN server for available chat partners.
+    //TODO: will set this up later
     println!("please enter your name");
     let mut username = String::new();
     io::stdin().read_line(&mut username)?;
     println!("here is your username: {}", username);
     let mut you = User::create_user(username, signer.clone());
-    println!("address is {}", signer.address());
 
+    //prompts user for message
+    //TODO: extend this into a loop so a user can send multiple messages
+    println!("enter the message you'd like to send");
     let mut text = String::new();
     io::stdin().read_line(&mut text)?;
     println!("{}", text);
     send_data(&mut you, text).await;
 
+
+    //TODO: replace dummy logic that reads data from file with data from network
     let incoming_data: Vec<u8> = fs::read("test.txt")?;
     let new_msg = read_data(&mut you, incoming_data).await?;
+    //prints recovered msg structure to screen
     println!("{:#?}", new_msg);
     Ok(())
 }
