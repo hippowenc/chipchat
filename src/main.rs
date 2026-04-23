@@ -65,6 +65,12 @@ async fn main() -> Result<(), Box<dyn Error>>  {
     let new_msg = read_data(&mut you, incoming_data).await?;
     //prints recovered msg structure to screen
     println!("{:#?}", new_msg);
+    if new_msg.verify()?{
+        println!("verification worked");
+    }
+    else{
+        println!("verification failed");
+    }
     Ok(())
 }
 
