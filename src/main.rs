@@ -1,14 +1,34 @@
 use std::error::Error;
 use std::{fs, io};
+use alloy_signer::k256::sha2::digest::Mac;
 use alloy_signer_local::PrivateKeySigner;
+use serde:: {Serialize, Deserialize };
+use tokio;
 mod user;
 mod crypto;
 
 use user::user::User;
+use crate::crypto::message::Message;
 
 const IDENTITY: &str = "src/user/identity.key";
 
-fn main() -> Result<(), Box<dyn Error>>  {
+//this function does not actually send any data!! it just writes it
+//to a file called test.txt
+async fn send_data(you: &mut User, text: String) -> Result<(), Box<dyn Error>> {
+    let my_msg = you.sign_message(text.clone()).await?;
+    let to_send = serde_json::to_vec(&my_msg)?;
+    println!("{:#?}", my_msg);
+    //TODO actually add logic that actually sends the data across the network
+    fs::write("test.txt", to_send)?;
+    Ok(())
+}
+async fn read_data (you: &mut User, data: Vec<u8>) -> Result<Message, Box<dyn Error>> {
+    let message: Message = serde_json::from_slice(&data)?;
+    Ok((message))
+}
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn Error>>  {
     let signer = if fs::exists(IDENTITY)?{
         let bytes = fs::read(IDENTITY)?;
         let arr: [u8; 32] = bytes.try_into().expect("incorrect length");
@@ -27,12 +47,13 @@ fn main() -> Result<(), Box<dyn Error>>  {
     println!("address is {}", signer.address());
 
     let mut text = String::new();
-    while true{
-       io::stdin().read_line(&mut text)?;
-        println!("{}", text);
-        let my_msg = you.sign_message(text.clone());
-        //send the message to the server: ...TBD
-    }
+    io::stdin().read_line(&mut text)?;
+    println!("{}", text);
+    send_data(&mut you, text).await;
+
+    let incoming_data: Vec<u8> = fs::read("test.txt")?;
+    let new_msg = read_data(&mut you, incoming_data).await?;
+    println!("{:#?}", new_msg);
     Ok(())
 }
 
