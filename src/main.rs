@@ -6,6 +6,7 @@ use serde:: {Serialize, Deserialize };
 use tokio;
 mod user;
 mod crypto;
+mod network;
 
 use user::user::User;
 use crate::crypto::message::Message;
