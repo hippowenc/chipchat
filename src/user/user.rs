@@ -24,7 +24,7 @@ impl User{
         Ok(Message{
             payload,
             addr: self.address,
-            signature,
+            signature: signature.to_string(),
         })
     }
 }
