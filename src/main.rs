@@ -16,16 +16,12 @@ use crate::crypto::message::Message;
 use constants::*;
 use tokio::net::TcpStream;
 
-//this function does not actually send any data!! it just writes it
-//to a file called test.txt
 async fn send_data(you: &mut User, text: String, stream: &TcpStream) -> Result<(), Box<dyn Error>> {
     let my_msg = you.sign_message(text.clone()).await?;
     let to_send = serde_json::to_vec(&my_msg)?;
     println!("{:#?}", my_msg);
-    //TODO actually add logic that actually sends the data across the network
     println!("{}", to_send.len());
     stream.try_write(&to_send.len().to_be_bytes())?;
-    fs::write("test.txt", to_send)?;
     Ok(())
 }
 async fn read_data (you: &mut User, data: Vec<u8>) -> Result<Message, Box<dyn Error>> {

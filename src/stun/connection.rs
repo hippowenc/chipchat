@@ -1,17 +1,23 @@
-use std::net::Ipv4Addr;
+use tokio::net::TcpStream;
 
-struct Connection{
+pub enum ConnectionState {
+    ValidateUname,
+    Idle,
+    Chatting
+}
+
+pub struct Connection{
     stream: TcpStream,
     address: String,
-    username: String,
+    state: ConnectionState,
 }
 
 impl Connection {
-    async fn new(stream: TcpStream, address: String, username: String) -> Connection {
+    pub async fn new(stream: TcpStream, address: String) -> Connection {
         Connection {
             stream: stream,
             address: address,
-            username: username,
+            state: ConnectionState::ValidateUname,
         }
     }
 }
