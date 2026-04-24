@@ -4,22 +4,27 @@ use alloy_signer::k256::sha2::digest::Mac;
 use alloy_signer_local::PrivateKeySigner;
 use serde:: {Serialize, Deserialize };
 use tokio;
+use tokio::io::AsyncReadExt;
+
 mod user;
 mod crypto;
 mod network;
+mod constants;
 
 use user::user::User;
 use crate::crypto::message::Message;
-
-const IDENTITY: &str = "src/user/identity.key";
+use constants::*;
+use tokio::net::TcpStream;
 
 //this function does not actually send any data!! it just writes it
 //to a file called test.txt
-async fn send_data(you: &mut User, text: String) -> Result<(), Box<dyn Error>> {
+async fn send_data(you: &mut User, text: String, stream: &TcpStream) -> Result<(), Box<dyn Error>> {
     let my_msg = you.sign_message(text.clone()).await?;
     let to_send = serde_json::to_vec(&my_msg)?;
     println!("{:#?}", my_msg);
     //TODO actually add logic that actually sends the data across the network
+    println!("{}", to_send.len());
+    stream.try_write(&to_send.len().to_be_bytes())?;
     fs::write("test.txt", to_send)?;
     Ok(())
 }
@@ -50,18 +55,24 @@ async fn main() -> Result<(), Box<dyn Error>>  {
     let mut username = String::new();
     io::stdin().read_line(&mut username)?;
     println!("here is your username: {}", username);
-    let mut you = User::create_user(username, signer.clone());
+    let mut you = User::create_user(username.clone(), signer.clone());
 
-    //prompts user for message
-    //TODO: extend this into a loop so a user can send multiple messages
-    println!("enter the message you'd like to send");
-    let mut text = String::new();
-    io::stdin().read_line(&mut text)?;
-    println!("{}", text);
-    send_data(&mut you, text).await;
+    //initiates connection to STUN server
+    let mut stun_stream = TcpStream::connect(format!("{}:{}", VM_IP, VM_LISTENING_PORT))
+        .await?;
+    send_data(&mut you, username.clone(),  &stun_stream).await?;
+
+    //prompts user for message. Will come back to this code later do not delete
+    // println!("enter the message you'd like to send");
+    // let mut text = String::new();
+    // stun_stream.read_to_string(&mut text).await?;
+    // println!("{}", text);
+    // send_data(&mut you, text, &stun_stream).await?;
 
 
     //TODO: replace dummy logic that reads data from file with data from network
+    let mut msg_len = [0u8; 4];
+
     let incoming_data: Vec<u8> = fs::read("test.txt")?;
     let new_msg = read_data(&mut you, incoming_data).await?;
     //prints recovered msg structure to screen
