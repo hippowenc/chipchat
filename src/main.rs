@@ -10,24 +10,14 @@ mod user;
 mod crypto;
 mod network;
 mod constants;
+mod util;
 
 use user::user::User;
 use crate::crypto::message::Message;
 use constants::*;
 use tokio::net::TcpStream;
+use util::send_data;
 
-async fn send_data(you: &mut User, text: String, stream: &TcpStream) -> Result<(), Box<dyn Error>> {
-    let my_msg = you.sign_message(text.clone()).await?;
-    let to_send = serde_json::to_vec(&my_msg)?;
-    println!("{:#?}", my_msg);
-    println!("{}", to_send.len());
-    stream.try_write(&to_send.len().to_be_bytes())?;
-    Ok(())
-}
-async fn read_data (you: &mut User, data: Vec<u8>) -> Result<Message, Box<dyn Error>> {
-    let message: Message = serde_json::from_slice(&data)?;
-    Ok((message))
-}
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>>  {
@@ -56,7 +46,8 @@ async fn main() -> Result<(), Box<dyn Error>>  {
     //initiates connection to STUN server
     let mut stun_stream = TcpStream::connect(format!("{}:{}", VM_IP, VM_LISTENING_PORT))
         .await?;
-    send_data(&mut you, username.clone(),  &stun_stream).await?;
+    let init_message = you.sign_message(username.clone()).await?;
+    send_data(&init_message, &mut stun_stream).await?;
 
     //prompts user for message. Will come back to this code later do not delete
     // println!("enter the message you'd like to send");
@@ -66,11 +57,8 @@ async fn main() -> Result<(), Box<dyn Error>>  {
     // send_data(&mut you, text, &stun_stream).await?;
 
 
-    //TODO: replace dummy logic that reads data from file with data from network
-    let mut msg_len = [0u8; 4];
-
     let incoming_data: Vec<u8> = fs::read("test.txt")?;
-    let new_msg = read_data(&mut you, incoming_data).await?;
+    let new_msg: Message = serde_json::from_slice(&incoming_data)?;
     //prints recovered msg structure to screen
     println!("{:#?}", new_msg);
     if new_msg.verify()?{
