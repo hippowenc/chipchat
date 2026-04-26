@@ -7,9 +7,9 @@ pub enum ConnectionState {
 }
 
 pub struct Connection{
-    stream: TcpStream,
-    address: String,
-    state: ConnectionState,
+    pub stream: TcpStream,
+    pub address: String,
+    pub state: ConnectionState,
 }
 
 impl Connection {
