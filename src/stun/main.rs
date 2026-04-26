@@ -1,65 +1,86 @@
-
-mod connection;
-
-use tokio::net::{TcpListener, TcpStream};
-use tokio::io::AsyncReadExt;
-use tokio::sync::Mutex;
 use std::error::Error;
-use std::net::SocketAddr;
-use std::sync::Arc;
-use std::collections::HashMap;
-use connection::Connection;
-use finalproject_lib::crypto::message::Message;
-use finalproject_lib::constants::*;
-use finalproject_lib::user::user::User;
-use finalproject_lib::util::send_data;
-use std::sync::atomic::{AtomicU64, Ordering};
-use alloy_signer_local::PrivateKeySigner;
+use std::fs;
+use libp2p::{
+    identify, relay, rendezvous,
+    swarm::{NetworkBehaviour, SwarmEvent},
+    identity::Keypair,
+    SwarmBuilder, noise, tcp, yamux,
+    futures::StreamExt,
+};
+use std::time::Duration;
+use finalproject_lib::constants::VM_LISTENING_PORT;
 
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn Error>>{
-    let signer = PrivateKeySigner::random();
-    let mut you = User::create_user("gcloud STUN server".to_string(), signer.clone());
-
-
-    let listener = TcpListener::bind(format!("{}:{}", VM_IP, VM_LISTENING_PORT))
-        .await?;
-    println!("Listening on {}", VM_IP);
-        let connection_state: Arc<Mutex<HashMap<u64, Connection>>> = Arc::new(Mutex::new(HashMap::new()));
-    static id_counter: AtomicU64 = AtomicU64::new(0);
-    loop{
-        let (stream, addr) = listener.accept().await?;
-        let connections = Arc::clone(&connection_state);
-        let id = id_counter.fetch_add(1, Ordering::Relaxed);
-        tokio::spawn(async move {
-            handle_connection(stream, addr, connections, id).await;
-        });
-    }
+#[derive(NetworkBehaviour)]
+struct ServerBehaviour {
+    identify: identify::Behaviour,
+    rendezvous: rendezvous::server::Behaviour,
+    relay: relay::Behaviour,
 }
 
-async fn handle_connection(mut stream:  TcpStream, addr: SocketAddr, connections: Arc<Mutex<HashMap<u64,Connection>>>, id:u64)
-    -> Result<(), Box<dyn Error>>{
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn Error>> {
+    const SERVER_KEY_PATH: &str = "src/user/stun.key";
+    let keypair = if fs::exists(SERVER_KEY_PATH)? {
+        let bytes = fs::read(SERVER_KEY_PATH)?;
+        Keypair::from_protobuf_encoding(&bytes)?
+    } else {
+        let kp = Keypair::generate_ed25519();
+        fs::write(SERVER_KEY_PATH, kp.to_protobuf_encoding()?)?;
+        kp
+    };
 
-    //parses message
-    let mut msg_len = [0u8; 4];
-    stream.read_exact(&mut msg_len).await?;
-    let msg_len = u32::from_be_bytes(msg_len);
-    let mut msg = vec![0u8; msg_len as usize];
-    stream.read_exact(&mut msg).await?;
-    let message: Message = serde_json::from_slice(&msg)?;
+    let mut swarm = SwarmBuilder::with_existing_identity(keypair.clone())
+        .with_tokio()
+        .with_tcp(
+            tcp::Config::default().nodelay(true),
+            noise::Config::new,
+            || yamux::Config::default(),
+        )?
+        .with_quic()
+        .with_dns()?
+        .with_behaviour(|kp| ServerBehaviour {
+            identify: identify::Behaviour::new(
+                identify::Config::new("/chat/1.0.0".to_string(), kp.public())
+            ),
+            rendezvous: rendezvous::server::Behaviour::new(
+                rendezvous::server::Config::default()
+            ),
+            relay: relay::Behaviour::new(kp.public().to_peer_id(), relay::Config::default()),
+        })?
+        .with_swarm_config(|cfg| {
+            cfg.with_idle_connection_timeout(Duration::from_secs(300))
+        })
+        .build();
 
-    //adds connection to shared state
-    let mut connection = Connection::new(stream, message.addr.to_string()).await;
-    connections.lock().await.insert(id, connection);
+    let port: u16 = VM_LISTENING_PORT.parse()?;
+    swarm.listen_on(format!("/ip4/0.0.0.0/tcp/{}", port).parse()?)?;
+    swarm.listen_on(format!("/ip4/0.0.0.0/udp/{}/quic-v1", port + 1).parse()?)?;
 
-    //creates list of available connections who are open to being chatted with
-    let mut connections_list: Vec<(u64, String)> = Vec::new();
-    let conn_cpy = connections.lock().await;
-    for (key, conn) in conn_cpy.iter() {
-            connections_list.push((*key, conn.address.clone()));
+    println!("Server PeerId: {}", swarm.local_peer_id());
+    println!("Listening on port {}", port);
+
+    loop {
+        match swarm.select_next_some().await {
+            SwarmEvent::NewListenAddr { address, .. } => {
+                println!("Listening on {}", address);
+            }
+            SwarmEvent::ConnectionEstablished { peer_id, .. } => {
+                println!("Peer connected: {}", peer_id);
+            }
+            SwarmEvent::ConnectionClosed { peer_id, .. } => {
+                println!("Peer disconnected: {}", peer_id);
+            }
+            SwarmEvent::Behaviour(ServerBehaviourEvent::Rendezvous(
+                rendezvous::server::Event::PeerRegistered { peer, registration }
+            )) => {
+                println!("Peer registered: {} at namespace {}", peer, registration.namespace);
+            }
+            SwarmEvent::Behaviour(ServerBehaviourEvent::Rendezvous(
+                rendezvous::server::Event::DiscoverServed { enquirer, registrations }
+            )) => {
+                println!("Served {} registrations to {}", registrations.len(), enquirer);
+            }
+            _ => {}
+        }
     }
-    //sends vect
-
-
-    Ok(())
 }
