@@ -30,6 +30,7 @@ libp2p = { version = "0.56.0", features = [
     "noise",
     "yamux",
     "identify",
+    "gossipsub",
     "request-response",
     "rendezvous",
     "relay",

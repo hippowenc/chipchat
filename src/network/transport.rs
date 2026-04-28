@@ -8,10 +8,8 @@ use libp2p::{
 use std::error::Error;
 use std::time::Duration;
 
-//how long an idle connection is kept alive
 const IDLE_CONNECTION_TIMEOUT_SECS: u64 = 300;
 
-//builds and returns a configured libp2p Swarm
 pub async fn build_swarm<B>(
     keypair: Keypair,
     behaviour_fn: impl FnOnce(&Keypair) -> B,
@@ -26,11 +24,10 @@ where
             noise::Config::new,
             || yamux::Config::default(),
         )?
-        .with_quic() //QUIC handles its own encryption
-        .with_dns()? //wraps both transports so hostnames resolve correctly
+        .with_quic()
+        .with_dns()?
         .with_behaviour(|kp| behaviour_fn(kp))?
         .with_swarm_config(|cfg| {
-            //keep connections alive long enough for chat sessions
             cfg.with_idle_connection_timeout(Duration::from_secs(
                 IDLE_CONNECTION_TIMEOUT_SECS,
             ))

@@ -7,10 +7,11 @@ use alloy_signer_local::PrivateKeySigner;
 use libp2p::{
     dcutr,
     futures::StreamExt,
+    gossipsub,
     identify,
     identity::Keypair,
     noise, rendezvous,
-    swarm::{NetworkBehaviour, SwarmEvent},
+    swarm::SwarmEvent,
     tcp, yamux, Multiaddr, PeerId, SwarmBuilder,
 };
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -23,14 +24,9 @@ mod user;
 mod util;
 
 use constants::*;
+use network::behaviour::{build_gossipsub, ClientBehaviour, ClientBehaviourEvent};
+use network::gossip::{chat_topic, parse_inbound, publish};
 use user::user::User;
-
-#[derive(NetworkBehaviour)]
-struct ClientBehaviour {
-    identify: identify::Behaviour,
-    rendezvous: rendezvous::client::Behaviour,
-    dcutr: dcutr::Behaviour,
-}
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
@@ -47,7 +43,6 @@ async fn main() -> Result<(), Box<dyn Error>> {
         signer
     };
 
-    // load or generate Ed25519 libp2p keypair (transport identity)
     let libp2p_keypair = if fs::exists(LIBP2P_IDENTITY)? {
         let bytes = fs::read(LIBP2P_IDENTITY)?;
         Keypair::from_protobuf_encoding(&bytes)?
@@ -60,9 +55,10 @@ async fn main() -> Result<(), Box<dyn Error>> {
     // prompt for username (async, non-blocking)
     let username = prompt_username().await?;
     println!("username: {}", username);
-    let _user = User::create_user(username.clone(), signer.clone());
 
-    // build the libp2p swarm
+    // we own the User now, not _user — the `send` command needs to call sign_message
+    let mut user = User::create_user(username.clone(), signer.clone());
+
     let mut swarm = SwarmBuilder::with_existing_identity(libp2p_keypair.clone())
         .with_tokio()
         .with_tcp(
@@ -79,6 +75,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
             ),
             rendezvous: rendezvous::client::Behaviour::new(kp.clone()),
             dcutr: dcutr::Behaviour::new(kp.public().to_peer_id()),
+            gossipsub: build_gossipsub(),
         })?
         .with_swarm_config(|cfg| {
             cfg.with_idle_connection_timeout(Duration::from_secs(IDLE_TIMEOUT_SECS))
@@ -86,6 +83,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .build();
 
     swarm.listen_on(LISTEN_ADDR.parse()?)?;
+
+    // subscribe to the chat topic so gossipsub will deliver messages on it
+    swarm.behaviour_mut().gossipsub.subscribe(&chat_topic())?;
 
     // dial the rendezvous/STUN server
     let server_addr: Multiaddr =
@@ -104,28 +104,26 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let mut discover_tick = time::interval(Duration::from_secs(DISCOVERY_INTERVAL_SECS));
     discover_tick.tick().await; // discard the immediate first tick
 
-    println!("\ncommands: list | connect <index> | quit");
+    println!("\ncommands: list | connect <index> | send <message> | quit");
     print_prompt().await?;
 
     // main concurrent event loop
-    // Each arm of select! is an independent input source; none blocks the
-    // others. This is the core of the System Integrator's role.
     loop {
         tokio::select! {
             // user typed a line into the terminal
             maybe_line = stdin.next_line() => {
                 match maybe_line? {
                     Some(line) => {
-                        if handle_user_input(line.trim(), &mut swarm, &peers)? {
-                            break; // user typed "quit"
+                        if handle_user_input(line.trim(), &mut swarm, &mut user, &peers).await? {
+                            break;
                         }
                         print_prompt().await?;
                     }
-                    None => break, // stdin closed
+                    None => break,
                 }
             }
 
-            // swarm produced an event (connection, discovery, etc.)
+            // swarm produced an event (connection, discovery, gossipsub message, etc.)
             event = swarm.select_next_some() => {
                 handle_swarm_event(
                     event,
@@ -160,8 +158,6 @@ async fn main() -> Result<(), Box<dyn Error>> {
 }
 
 // helper functions
-/// Prompts for a username asynchronously. Re-prompts if the user enters a blank
-/// line. Returns an error only if stdin closes unexpectedly.
 async fn prompt_username() -> Result<String, Box<dyn Error>> {
     let mut stdout = tokio::io::stdout();
     stdout.write_all(b"please enter your name: ").await?;
@@ -184,8 +180,6 @@ async fn prompt_username() -> Result<String, Box<dyn Error>> {
     }
 }
 
-/// Writes the REPL prompt without a trailing newline so the cursor stays on
-/// the same line.
 async fn print_prompt() -> Result<(), Box<dyn Error>> {
     let mut stdout = tokio::io::stdout();
     stdout.write_all(b"> ").await?;
@@ -193,11 +187,8 @@ async fn print_prompt() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-/// Prints a message from a background task without trampling the user's
-/// in-progress input. Carriage-return + clear-line, message, redraw prompt.
 async fn async_println(msg: &str) -> Result<(), Box<dyn Error>> {
     let mut stdout = tokio::io::stdout();
-    // \r returns to column 0; \x1b[2K clears the entire line
     stdout.write_all(b"\r\x1b[2K").await?;
     stdout.write_all(msg.as_bytes()).await?;
     stdout.write_all(b"\n> ").await?;
@@ -205,22 +196,18 @@ async fn async_println(msg: &str) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-/// Parses one line of REPL input and acts on it. Returns Ok(true) if the user
-/// asked to quit, Ok(false) otherwise.
-fn handle_user_input(
+/// Parses one line of REPL input and acts on it. Returns Ok(true) on quit.
+/// Now async because `send` calls user.sign_message().await.
+async fn handle_user_input(
     input: &str,
     swarm: &mut libp2p::Swarm<ClientBehaviour>,
+    user: &mut User,
     peers: &[(PeerId, Multiaddr)],
 ) -> Result<bool, Box<dyn Error>> {
     if input.is_empty() {
         return Ok(false);
     }
-
-    // Ignore stray escape sequences (arrow keys, etc.) so they don't show up
-    // as "unknown command".
-    if input.starts_with('\x1b')
-        || input.bytes().any(|b| b < 0x20 && b != b'\t')
-    {
+    if input.starts_with('\x1b') || input.bytes().any(|b| b < 0x20 && b != b'\t') {
         return Ok(false);
     }
 
@@ -236,7 +223,14 @@ fn handle_user_input(
         }
         "quit" => return Ok(true),
         cmd if cmd.starts_with("connect ") => {
-            let idx: usize = cmd["connect ".len()..].trim().parse()?;
+            let arg = cmd["connect ".len()..].trim();
+            let idx: usize = match arg.parse() {
+                Ok(n) => n,
+                Err(_) => {
+                    println!("usage: connect <number>");
+                    return Ok(false);
+                }
+            };
             if let Some((peer_id, addr)) = peers.get(idx) {
                 println!("connecting to {}...", peer_id);
                 swarm.dial(addr.clone())?;
@@ -246,14 +240,23 @@ fn handle_user_input(
                 println!("invalid index");
             }
         }
+        cmd if cmd.starts_with("send ") => {
+            let body = cmd["send ".len()..].trim().to_string();
+            if body.is_empty() {
+                println!("usage: send <message>");
+                return Ok(false);
+            }
+            let signed = user.sign_message(body).await?;
+            match publish(&mut swarm.behaviour_mut().gossipsub, &signed) {
+                Ok(id) => println!("sent (id: {:?})", id),
+                Err(e) => println!("send error: {}", e),
+            }
+        }
         _ => println!("unknown command"),
     }
     Ok(false)
 }
 
-/// Routes a single swarm event to the right handler. Mutates peer list and the
-/// `registered` flag as a side effect. Async because it uses async_println to
-/// avoid trampling the user's input line.
 async fn handle_swarm_event(
     event: SwarmEvent<ClientBehaviourEvent>,
     swarm: &mut libp2p::Swarm<ClientBehaviour>,
@@ -266,7 +269,6 @@ async fn handle_swarm_event(
             swarm.add_external_address(address);
         }
 
-        // Connected to the rendezvous server: register + discover.
         SwarmEvent::ConnectionEstablished { peer_id, .. } if peer_id == server_peer_id => {
             async_println("connected to rendezvous server").await?;
             swarm.behaviour_mut().rendezvous.register(
@@ -282,8 +284,6 @@ async fn handle_swarm_event(
             );
         }
 
-        // Connected to a peer (we dialed them or they dialed us). The
-        // cryptographer's handshake protocol will go here.
         SwarmEvent::ConnectionEstablished { peer_id, .. } => {
             async_println(&format!("peer connected: {}", peer_id)).await?;
             // TODO: cryptographer kicks off Hello handshake here
@@ -303,9 +303,10 @@ async fn handle_swarm_event(
         SwarmEvent::Behaviour(ClientBehaviourEvent::Rendezvous(
                                   rendezvous::client::Event::Discovered { registrations, .. },
                               )) => {
-            // Replace the peer list each discovery cycle so departures are
-            // reflected, not just arrivals.
             let local = *swarm.local_peer_id();
+            let connected: std::collections::HashSet<PeerId> =
+                swarm.connected_peers().copied().collect();
+
             peers.clear();
             for reg in registrations {
                 let pid = reg.record.peer_id();
@@ -314,12 +315,61 @@ async fn handle_swarm_event(
                 }
                 if let Some(addr) = reg.record.addresses().first() {
                     peers.push((pid, addr.clone()));
+
+                    // Auto-dial peers we discover but aren't connected to yet.
+                    // This is what bootstraps the gossipsub mesh. Needed for exchanging subscriptions
+                    if !connected.contains(&pid) {
+                        if let Err(e) = swarm.dial(addr.clone()) {
+                            async_println(&format!(
+                                "(failed to auto-dial {}: {})", pid, e
+                            )).await?;
+                        }
+                    }
                 }
             }
             async_println(&format!("(discovered {} peer(s))", peers.len())).await?;
         }
 
+        //gossipsub events
+        SwarmEvent::Behaviour(ClientBehaviourEvent::Gossipsub(
+                                  gossipsub::Event::Subscribed { peer_id, .. },
+                              )) => {
+            async_println(&format!("[+] {} joined the chat", peer_id)).await?;
+        }
+
+        SwarmEvent::Behaviour(ClientBehaviourEvent::Gossipsub(
+                                  gossipsub::Event::Unsubscribed { peer_id, .. },
+                              )) => {
+            async_println(&format!("[-] {} left the chat", peer_id)).await?;
+        }
+
+        SwarmEvent::Behaviour(ClientBehaviourEvent::Gossipsub(
+                                  gossipsub::Event::Message { message, .. },
+                              )) => {
+            handle_inbound(&message.data).await;
+        }
+
         _ => {}
     }
     Ok(())
+}
+
+/// Deserializes, verifies, and prints an inbound gossipsub message.
+async fn handle_inbound(data: &[u8]) {
+    match parse_inbound(data) {
+        Ok(msg) => match msg.verify() {
+            Ok(true) => {
+                let _ = async_println(&format!("{}: {}", msg.addr, msg.payload)).await;
+            }
+            Ok(false) => {
+                let _ = async_println("[warn] dropped message — signature mismatch").await;
+            }
+            Err(e) => {
+                let _ = async_println(&format!("[warn] verification error: {}", e)).await;
+            }
+        },
+        Err(e) => {
+            let _ = async_println(&format!("[warn] malformed message: {}", e)).await;
+        }
+    }
 }
