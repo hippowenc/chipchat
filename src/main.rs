@@ -1,8 +1,9 @@
+use std::collections::HashMap;
 use std::error::Error;
 use std::fs;
 use std::str::FromStr;
 use std::time::Duration;
-
+use std::io::Write;
 use alloy_signer_local::PrivateKeySigner;
 use libp2p::{
     dcutr,
@@ -15,7 +16,6 @@ use libp2p::{
     tcp, yamux, Multiaddr, PeerId, SwarmBuilder,
 };
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::time;
 
 mod constants;
 mod crypto;
@@ -233,6 +233,22 @@ async fn handle_user_input(
                 println!("invalid index");
             }
         }
+
+        cmd if cmd.starts_with("rename ") => {
+            let info = cmd["rename ".len()..].trim();
+            let mut split = info.split(' ');
+            let peerId : PeerId = PeerId::from_str(split.next().ok_or("usage: rename <index> <name>")?).map_err(|_| "invalid peer id")?;
+            let name = split.next().ok_or("usage: rename <index> <name>")?.to_string();
+            if peers.iter().any(|(id, _)| id == &peerId) {
+                let mut names = fs::OpenOptions::new().append(true).create(true).open("./src/user/names.txt")?;
+                writeln!(names, "{}:{}\n", peerId, name)?;
+                nicknames.insert(peerId, name);
+                println!("rename successful");
+            }
+            else{
+                println!("id does not exist");
+            }
+        }
         cmd if cmd.starts_with("send ") => {
             let body = cmd["send ".len()..].trim().to_string();
             if body.is_empty() {
@@ -262,9 +278,8 @@ async fn handle_swarm_event(
             swarm.add_external_address(address);
         }
 
-        SwarmEvent::ConnectionEstablished { peer_id, .. } if peer_id == server_peer_id => {
+        SwarmEvent::ConnectionEstablished { peer_id, endpoint, .. } if peer_id == server_peer_id => {
             async_println("connected to rendezvous server").await?;
-            println!("\ncommands: list | connect <index> | send <message> | quit");
             print_prompt().await?;
             swarm.behaviour_mut().rendezvous.register(
                 rendezvous::Namespace::from_static(CHAT_NAMESPACE),
