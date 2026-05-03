@@ -26,12 +26,6 @@ impl NodeConfig {
         }
     }
 
-    //returns the TCP multiaddr this node will listen on
-    pub fn tcp_multiaddr(&self) -> Result<Multiaddr, Box<dyn std::error::Error>> {
-        let addr = format!("/ip4/{}/tcp/{}", self.listen_addr, self.tcp_port);
-        Ok(addr.parse()?)
-    }
-
     //returns the QUIC multiaddr this node will listen on
     pub fn quic_multiaddr(&self) -> Result<Multiaddr, Box<dyn std::error::Error>> {
         let addr = format!("/ip4/{}/udp/{}/quic-v1", self.listen_addr, self.quic_port);

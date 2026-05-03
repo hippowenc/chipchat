@@ -61,11 +61,6 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
     let mut swarm = SwarmBuilder::with_existing_identity(libp2p_keypair.clone())
         .with_tokio()
-        .with_tcp(
-            tcp::Config::default().nodelay(true),
-            noise::Config::new,
-            || yamux::Config::default(),
-        )?
         .with_quic()
         .with_dns()?
         .with_behaviour(|kp| ClientBehaviour {
@@ -89,7 +84,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
     // dial the rendezvous/STUN server
     let server_addr: Multiaddr =
-        format!("/ip4/{}/tcp/{}", VM_IP, VM_LISTENING_PORT).parse()?;
+        format!("/ip4/{}/udp/{}/quic-v1", VM_IP, VM_LISTENING_PORT).parse()?;
     let server_peer_id = PeerId::from_str(VM_PEER_ID)
         .map_err(|_| "VM_PEER_ID in constants.rs is not a valid PeerId")?;
     swarm.dial(server_addr)?;
@@ -104,8 +99,6 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let mut discover_tick = time::interval(Duration::from_secs(DISCOVERY_INTERVAL_SECS));
     discover_tick.tick().await; // discard the immediate first tick
 
-    println!("\ncommands: list | connect <index> | send <message> | quit");
-    print_prompt().await?;
 
     // main concurrent event loop
     loop {
@@ -271,6 +264,8 @@ async fn handle_swarm_event(
 
         SwarmEvent::ConnectionEstablished { peer_id, .. } if peer_id == server_peer_id => {
             async_println("connected to rendezvous server").await?;
+            println!("\ncommands: list | connect <index> | send <message> | quit");
+            print_prompt().await?;
             swarm.behaviour_mut().rendezvous.register(
                 rendezvous::Namespace::from_static(CHAT_NAMESPACE),
                 server_peer_id,
