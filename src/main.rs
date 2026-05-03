@@ -16,6 +16,7 @@ use libp2p::{
     tcp, yamux, Multiaddr, PeerId, SwarmBuilder,
 };
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::time;
 
 mod constants;
 mod crypto;
@@ -92,6 +93,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
     // application state: discovered peers + registration status
     let mut peers: Vec<(PeerId, Multiaddr)> = Vec::new();
+    let mut nicknames: HashMap<PeerId, String> = HashMap::new();
     let mut registered = false;
 
     // async I/O sources for the select! loop
@@ -107,7 +109,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
             maybe_line = stdin.next_line() => {
                 match maybe_line? {
                     Some(line) => {
-                        if handle_user_input(line.trim(), &mut swarm, &mut user, &peers).await? {
+                        if handle_user_input(line.trim(), &mut swarm, &mut user, &peers, &mut nicknames).await? {
                             break;
                         }
                         print_prompt().await?;
@@ -196,6 +198,7 @@ async fn handle_user_input(
     swarm: &mut libp2p::Swarm<ClientBehaviour>,
     user: &mut User,
     peers: &[(PeerId, Multiaddr)],
+    nicknames: &mut HashMap<PeerId, String>,
 ) -> Result<bool, Box<dyn Error>> {
     if input.is_empty() {
         return Ok(false);

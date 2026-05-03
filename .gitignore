@@ -19,3 +19,6 @@ Cargo.lock
 /target
 test.txt
 identity.key
+
+# added by owen
+*.key
