@@ -98,9 +98,6 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
     // async I/O sources for the select! loop
     let mut stdin = BufReader::new(tokio::io::stdin()).lines();
-    let mut discover_tick = time::interval(Duration::from_secs(DISCOVERY_INTERVAL_SECS));
-    discover_tick.tick().await; // discard the immediate first tick
-
 
     // main concurrent event loop
     loop {
@@ -127,18 +124,6 @@ async fn main() -> Result<(), Box<dyn Error>> {
                     &mut peers,
                     &mut registered,
                 ).await?;
-            }
-
-            // periodic re-discovery so peers who join after us still appear
-            _ = discover_tick.tick() => {
-                if registered {
-                    swarm.behaviour_mut().rendezvous.discover(
-                        Some(rendezvous::Namespace::from_static(CHAT_NAMESPACE)),
-                        None,
-                        None,
-                        server_peer_id,
-                    );
-                }
             }
 
             // graceful shutdown
@@ -213,7 +198,11 @@ async fn handle_user_input(
                 println!("(no peers discovered yet)");
             } else {
                 for (i, (peer_id, addr)) in peers.iter().enumerate() {
-                    println!("  [{}] {} at {}", i, peer_id, addr);
+                    let name = match nicknames.get(peer_id) {
+                        Some(n) => n.clone(),
+                        None => peer_id.to_string(),
+                    };
+                    println!("  [{}] {} at {}", i, name, addr);
                 }
             }
         }

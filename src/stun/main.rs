@@ -39,6 +39,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
             ),
             rendezvous: rendezvous::server::Behaviour::new(
                 rendezvous::server::Config::default()
+                    .with_max_ttl(300)
             ),
             relay: relay::Behaviour::new(kp.public().to_peer_id(), relay::Config::default()),
         })?
