@@ -1,0 +1,364 @@
+use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use cpal::StreamConfig;
+use futures::io::{AsyncReadExt, AsyncWriteExt};
+use libp2p::{StreamProtocol, PeerId};
+use libp2p_stream::Control;
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+use tokio::sync::mpsc;
+use crate::constants::{
+    AUDIO_PROTOCOL,
+    AUDIO_FRAME_SIZE,
+    AUDIO_JITTER_BUFFER_MAX,
+    AUDIO_FALLBACK_INPUT,
+    AUDIO_FALLBACK_OUTPUT,
+};
+
+//a single audio frame sent over the network
+#[derive(Debug, Clone)]
+pub struct AudioFrame {
+    //monotonically increasing sequence number for ordering
+    pub seq: u64,
+    //raw PCM samples as bytes
+    pub samples: Vec<u8>,
+}
+
+impl AudioFrame {
+    //serialize frame to bytes
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut buf = Vec::with_capacity(12 + self.samples.len());
+        buf.extend_from_slice(&self.seq.to_be_bytes());
+        buf.extend_from_slice(&(self.samples.len() as u32).to_be_bytes());
+        buf.extend_from_slice(&self.samples);
+        buf
+    }
+
+    //deserialize frame from bytes
+    pub fn from_bytes(data: &[u8]) -> Result<Self, Box<dyn std::error::Error>> {
+       if data.len() < 12 {
+           return Err("audio frame too short".into());
+       }
+        let seq = u64::from_be_bytes(data[0..8].try_into()?);
+        let len = u64::from_be_bytes(data[8..12].try_into()?) as usize;
+        if data.len() < 12 + len {
+            return Err("audio frame truncated".into());
+        }
+        Ok(AudioFrame {
+            seq,
+            samples: data[12..12 + len].to_vec(),
+        })
+    }
+}
+
+//manages the state of an active audio call
+pub struct AudioCall {
+    //channel to signal the capture task to stop
+    stop_tx: mpsc::Sender<()>,
+}
+
+impl AudioCall {
+    //signals the capture and playback tasks to stop
+    pub async fn hangup(self) -> Result<(), Box<dyn std::error::Error>> {
+        self.stop_tx.send(()).await?;
+        Ok(())
+    }
+}
+
+//start an outbound audio call to a peer.
+//opens a direct /chat/audio/1.0.0 stream to the peer and streams
+//microphone audio to them, while also playing back what they send.
+//on headless systems, falls back to file I/O.
+pub async fn start_call(
+    peer_id: PeerId,
+    mut control: Control,
+) -> Result<AudioCall, Box<dyn std::error::Error>> {
+    //open a direct stream to the peer using our audio protocol
+    let stream = control
+        .open_stream(peer_id, StreamProtocol::new(AUDIO_PROTOCOL))
+        .await
+        .map_err(|e| format!("failed to open audio stream to {}: {}", peer_id, e))?;
+
+    let (mut reader, mut writer) = stream.split();
+
+    //channel for signaling shutdown
+    let (stop_tx, mut stop_rx) = mpsc::channel::<()>(1);
+
+    //channel carrying captured mic frames to the network sender task
+    let (frame_tx, mut frame_rx) = mpsc::channel::<AudioFrame>(64);
+
+    let frame_tx_clone = frame_tx.clone();
+    tokio::spawn(async move {
+        match capture_audio(frame_tx_clone).await {
+            Ok(_) => {}
+            Err(e) => eprintln!("[audio] capture error: {}", e),
+        }
+    });
+
+    let (stop_send_tx, mut stop_send_rx) = mpsc::channel::<()>(1);
+    tokio::spawn(async move {
+        let mut seq: u64 = 0;
+        loop {
+            tokio::select! {
+                Some(mut frame) = frame_rx.recv() => {
+                    frame.seq = seq;
+                    seq += 1;
+                    let bytes = frame.to_bytes();
+                    //write frame length prefix then frame
+                    let len = (bytes.len() as u32).to_be_bytes();
+                    if writer.write_all(&len).await.is_err() { break; }
+                    if writer.write_all(&bytes).await.is_err() { break; }
+                }
+                _ = stop_send_rx.recv() => break,
+            }
+        }
+        let _ = writer.close().await;
+    });
+
+    tokio::spawn(async move {
+        //holds frames that are out of order by seq number
+        let mut jitter_buf: BTreeMap<u64, AudioFrame> = BTreeMap::new();
+        let mut next_seq: u64 = 0;
+
+        loop {
+            let mut len_buf = [0u8; 4];
+            if reader.read_exact(&mut len_buf).await.is_err() { break; }
+            let len = u32::from_be_bytes(len_buf) as usize;
+
+            //read frame bytes
+            let mut frame_buf = vec![0u8; len];
+            if reader.read_exact(&mut frame_buf).await.is_err() { break; }
+
+            match AudioFrame::from_bytes(&frame_buf) {
+                Ok(frame) => {
+                    jitter_buf.insert(frame.seq, frame);
+
+                    //drain any contiguous frames from the buffer
+                    while let Some(frame) = jitter_buf.remove(&next_seq) {
+                        play_audio_frame(&frame);
+                        next_seq += 1;
+                    }
+
+                    //drop very old frames to prevent unbounded buffer growth
+                    if let Some(&oldest) = jitter_buf.keys().next() {
+                        if oldest + AUDIO_JITTER_BUFFER_MAX < next_seq {
+                            jitter_buf.remove(&oldest);
+                        }
+                    }
+                }
+                Err(e) => eprintln!("[audio] bad frame: {}", e),
+            }
+        }
+    });
+
+    //when stop_rx fires, signal the send task
+    tokio::spawn(async move {
+        if stop_rx.recv().await.is_some() {
+            let _ = stop_send_tx.send(()).await;
+        }
+    });
+
+    Ok(AudioCall { stop_tx })
+}
+
+pub async fn handle_inbound_call(
+    stream: libp2p::Stream,
+    peer_id: PeerId,
+) {
+    println!("[audio] incoming call from {}", peer_id);
+    let (mut reader, mut writer) = stream.split();
+
+    //BTreeMap jitter buffer for inbound frames
+    let mut jitter_buf: BTreeMap<u64, AudioFrame> = BTreeMap::new();
+    let mut next_seq: u64 = 0;
+
+    //capture our own mic and send back
+    let (frame_tx, mut frame_rx) = mpsc::channel::<AudioFrame>(64);
+    tokio::spawn(async move {
+        if let Err(e) = capture_audio(frame_tx).await {
+            eprintln!("[audio] capture error: {}", e);
+        }
+    });
+
+    tokio::spawn(async move {
+        let mut seq: u64 = 0;
+        while let Some(mut frame) = frame_rx.recv().await {
+            frame.seq = seq;
+            seq += 1;
+            let bytes = frame.to_bytes();
+            let len = (bytes.len() as u32).to_be_bytes();
+            if writer.write_all(&len).await.is_err() { break; }
+            if writer.write_all(&bytes).await.is_err() { break; }
+        }
+    });
+
+    loop {
+        let mut len_buf = [0u8; 4];
+        if reader.read_exact(&mut len_buf).await.is_err() { break; }
+        let len = u32::from_be_bytes(len_buf) as usize;
+        let mut frame_buf = vec![0u8; len];
+        if reader.read_exact(&mut frame_buf).await.is_err() { break; }
+
+        match AudioFrame::from_bytes(&frame_buf) {
+            Ok(frame) => {
+                jitter_buf.insert(frame.seq, frame);
+                while let Some(frame) = jitter_buf.remove(&next_seq) {
+                    play_audio_frame(&frame);
+                    next_seq += 1;
+                }
+            }
+            Err(e) => eprintln!("[audio] bad frame: {}", e),
+        }
+    }
+
+    println!("[audio] call with {} ended", peer_id);
+}
+
+//captures audio from the default input device and sends frames
+//into the provided channel. falls back gracefully if no device exists.
+async fn capture_audio(
+    frame_tx: mpsc::Sender<AudioFrame>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let host = cpal::default_host();
+
+    let device = match host.default_input_device() {
+        Some(d) => d,
+        None => {
+            eprintln!("[audio] no input device found, using file fallback");
+            return capture_from_file(frame_tx).await;
+        }
+    };
+
+    let config = device.default_input_config()
+        .map_err(|e| format!("no input config: {}", e))?;
+    let config: StreamConfig = config.into();
+
+    let (err_tx, mut err_rx) = mpsc::channel::<String>(1);
+
+    //cpal callbacks are sync, so we use a sync channel to bridge to async
+    let (sample_tx, mut sample_rx) = mpsc::channel::<Vec<f32>>(64);
+    let sample_tx = Arc::new(Mutex::new(sample_tx));
+
+    let sample_tx_clone = Arc::clone(&sample_tx);
+    let stream = device.build_input_stream(
+        &config,
+        move |data: &[f32], _| {
+            if let Ok(tx) = sample_tx_clone.lock() {
+                let _ = tx.try_send(data.to_vec());
+            }
+        },
+        move |err| {
+            let _ = err_tx.try_send(err.to_string());
+        },
+        None,
+    )?;
+
+    stream.play()?;
+
+    //bridge samples into AudioFrames and send them
+    loop {
+        tokio::select! {
+            Some(samples) = sample_rx.recv() => {
+                //convert f32 samples to raw bytes
+                let bytes: Vec<u8> = samples.iter()
+                    .flat_map(|s| s.to_le_bytes())
+                    .collect();
+                let frame = AudioFrame { seq: 0, samples: bytes };
+                if frame_tx.send(frame).await.is_err() {
+                    break; //receiver dropped
+                }
+            }
+            Some(err) = err_rx.recv() => {
+                return Err(err.into());
+            }
+        }
+    }
+
+    Ok(())
+}
+
+//fallback for headless systems
+async fn capture_from_file(
+    frame_tx: mpsc::Sender<AudioFrame>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use tokio::fs::File;
+    use tokio::io::AsyncReadExt as _;
+
+    let path = AUDIO_FALLBACK_INPUT;
+    let mut file = match File::open(path).await {
+        Ok(f) => f,
+        Err(e) => return Err(Box::new(e) as Box<dyn std::error::Error>),
+    };
+
+    let mut seq: u64 = 0;
+    let mut buf = vec![0u8; AUDIO_FRAME_SIZE * 4]; //f32 = 4 bytes per sample
+
+    loop {
+        let n = file.read(&mut buf).await?;
+        if n == 0 { break; }
+        let frame = AudioFrame { seq, samples: buf[..n].to_vec() };
+        seq += 1;
+        if frame_tx.send(frame).await.is_err() { break; }
+        tokio::time::sleep(tokio::time::Duration::from_millis(20)).await;
+    }
+
+    Ok(())
+}
+
+//plays a single audio frame to the default output device.
+//falls back gracefully if no output device exists.
+fn play_audio_frame(frame: &AudioFrame) {
+    let host = cpal::default_host();
+    let device = match host.default_output_device() {
+        Some(d) => d,
+        None => {
+            //headless fallback
+            let _ = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(AUDIO_FALLBACK_OUTPUT)
+                .map(|mut f| {
+                    use std::io::Write;
+                    let _ = f.write_all(&frame.samples);
+                });
+            return;
+        }
+    };
+
+    let config: StreamConfig = match device.default_output_config() {
+        Ok(c) => c.into(),
+        Err(e) => {
+            eprintln!("[audio] no output config {}", e);
+            return;
+        }
+    };
+
+    //convert bytes back fo f32 samples
+    let samples: Vec<f32> = frame.samples
+        .chunks_exact(4)
+        .filter_map(|b| b.try_into().ok().map(f32::from_le_bytes))
+        .collect();
+
+    let samples = Arc::new(Mutex::new(samples));
+    let samples_clone = Arc::clone(&samples);
+    let mut pos = 0usize;
+
+    let stream = device.build_output_stream(
+        &config,
+        move |data: &mut [f32], _| {
+            if let Ok(s) = samples_clone.lock() {
+                for sample in data.iter_mut() {
+                    *sample = if pos < s.len() { s[pos] } else { 0.0 };
+                    pos += 1;
+                }
+            }
+        },
+        |err| eprintln!("[audio] playback error: {}", err),
+        None,
+    );
+
+    if let Ok(stream) = stream {
+        let _ = stream.play();
+        //give the stream time to flush the frame
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+}

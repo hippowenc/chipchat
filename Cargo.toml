@@ -38,3 +38,6 @@ libp2p = { version = "0.56.0", features = [
     "macros",
 ] }
 quinn = "0.11.9"
+cpal = "0.17.3"
+libp2p-stream = "0.4.0-alpha"
+futures = "0.3.32"
