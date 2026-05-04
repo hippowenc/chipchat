@@ -13,6 +13,7 @@ use libp2p::{
     noise, rendezvous,
     swarm::SwarmEvent,
     tcp, yamux, Multiaddr, PeerId, SwarmBuilder,
+    StreamProtocol,
 };
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::time;
@@ -27,6 +28,9 @@ use constants::*;
 use network::behaviour::{build_gossipsub, ClientBehaviour, ClientBehaviourEvent};
 use network::gossip::{chat_topic, parse_inbound, publish};
 use user::user::User;
+
+use libp2p_stream as stream;
+use crate::network::audio::{self, AudioCall};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
@@ -71,6 +75,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
             rendezvous: rendezvous::client::Behaviour::new(kp.clone()),
             dcutr: dcutr::Behaviour::new(kp.public().to_peer_id()),
             gossipsub: build_gossipsub(),
+            stream: stream::Behaviour::new(),
         })?
         .with_swarm_config(|cfg| {
             cfg.with_idle_connection_timeout(Duration::from_secs(IDLE_TIMEOUT_SECS))
@@ -88,11 +93,23 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let server_peer_id = PeerId::from_str(VM_PEER_ID)
         .map_err(|_| "VM_PEER_ID in constants.rs is not a valid PeerId")?;
     swarm.dial(server_addr)?;
+    let mut incoming_calls = swarm
+        .behaviour()
+        .stream
+        .new_control()
+        .accept(StreamProtocol::new(AUDIO_PROTOCOL))?;
+
+    tokio::spawn(async move {
+        while let Some((peer_id, stream)) = incoming_calls.next().await {
+            tokio::spawn(audio::handle_inbound_call(stream, peer_id));
+        }
+    });
     println!("connecting to rendezvous server...");
 
     // application state: discovered peers + registration status
     let mut peers: Vec<(PeerId, Multiaddr)> = Vec::new();
     let mut registered = false;
+    let mut active_call: Option<AudioCall> = None;
 
     // async I/O sources for the select! loop
     let mut stdin = BufReader::new(tokio::io::stdin()).lines();
@@ -107,7 +124,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
             maybe_line = stdin.next_line() => {
                 match maybe_line? {
                     Some(line) => {
-                        if handle_user_input(line.trim(), &mut swarm, &mut user, &peers).await? {
+                        if handle_user_input(line.trim(), &mut swarm, &mut user, &peers, &mut active_call).await? {
                             break;
                         }
                         print_prompt().await?;
@@ -196,6 +213,7 @@ async fn handle_user_input(
     swarm: &mut libp2p::Swarm<ClientBehaviour>,
     user: &mut User,
     peers: &[(PeerId, Multiaddr)],
+    active_call: &mut Option<AudioCall>,
 ) -> Result<bool, Box<dyn Error>> {
     if input.is_empty() {
         return Ok(false);
@@ -245,6 +263,44 @@ async fn handle_user_input(
                 Err(e) => println!("send error: {}", e),
             }
         }
+        cmd if cmd.starts_with("call ") => {
+            if active_call.is_some() {
+                println!("already in a call");
+                return Ok(false);
+            }
+            let arg = cmd["call ".len()..].trim();
+            let idx: usize = match arg.parse() {
+                Ok(n) => n,
+                Err(_) => {
+                    println!("usage: call <number>");
+                    return Ok(false);
+                }
+            };
+            if let Some((peer_id, _)) = peers.get(idx) {
+                let control = swarm.behaviour().stream.new_control();
+                match audio::start_call(*peer_id, control).await {
+                    Ok(call) => {
+                        *active_call = Some(call);
+                        println!("call started with {}", peer_id);
+                        // store call handle somewhere to hang up later
+                    }
+                    Err(e) => println!("call failed: {}", e),
+                }
+            } else {
+                println!("invalid index");
+            }
+        }
+        "hangup" => {
+            match active_call.take() {
+                Some(call) => {
+                    match call.hangup().await {
+                        Ok(_) => println!("call ended"),
+                        Err(e) => println!("hangup error: {}", e),
+                    }
+                }
+                None => println!("no active call"),
+            }
+        }
         _ => println!("unknown command"),
     }
     Ok(false)
@@ -264,7 +320,7 @@ async fn handle_swarm_event(
 
         SwarmEvent::ConnectionEstablished { peer_id, .. } if peer_id == server_peer_id => {
             async_println("connected to rendezvous server").await?;
-            println!("\ncommands: list | connect <index> | send <message> | quit");
+            println!("\ncommands: list | connect <index> | call <index> | hangup | send <message> | quit");
             print_prompt().await?;
             swarm.behaviour_mut().rendezvous.register(
                 rendezvous::Namespace::from_static(CHAT_NAMESPACE),

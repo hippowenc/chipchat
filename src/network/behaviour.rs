@@ -1,4 +1,5 @@
 use libp2p::{gossipsub, identify, rendezvous, dcutr, swarm::NetworkBehaviour};
+use libp2p_stream as stream;
 use crate::constants::{GOSSIP_MESH_D, GOSSIP_MESH_D_LO, GOSSIP_MESH_D_HI, GOSSIP_MESH_D_OUT};
 
 #[derive(NetworkBehaviour)]
@@ -7,6 +8,7 @@ pub struct ClientBehaviour {
     pub rendezvous: rendezvous::client::Behaviour,
     pub dcutr: dcutr::Behaviour,
     pub gossipsub: gossipsub::Behaviour,
+    pub stream: stream::Behaviour,
 }
 
 fn content_id(msg: &gossipsub::Message) -> gossipsub::MessageId {
