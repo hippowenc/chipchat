@@ -1,8 +1,9 @@
+use std::collections::HashMap;
 use std::error::Error;
 use std::fs;
 use std::str::FromStr;
 use std::time::Duration;
-
+use std::io::Write;
 use alloy_signer_local::PrivateKeySigner;
 use libp2p::{
     dcutr,
@@ -108,14 +109,12 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
     // application state: discovered peers + registration status
     let mut peers: Vec<(PeerId, Multiaddr)> = Vec::new();
+    let mut nicknames: HashMap<PeerId, String> = HashMap::new();
     let mut registered = false;
     let mut active_call: Option<AudioCall> = None;
 
     // async I/O sources for the select! loop
     let mut stdin = BufReader::new(tokio::io::stdin()).lines();
-    let mut discover_tick = time::interval(Duration::from_secs(DISCOVERY_INTERVAL_SECS));
-    discover_tick.tick().await; // discard the immediate first tick
-
 
     // main concurrent event loop
     loop {
@@ -124,7 +123,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
             maybe_line = stdin.next_line() => {
                 match maybe_line? {
                     Some(line) => {
-                        if handle_user_input(line.trim(), &mut swarm, &mut user, &peers, &mut active_call).await? {
+                        if handle_user_input(line.trim(), &mut swarm, &mut user, &peers, &mut nicknames, &mut active_call).await? {
                             break;
                         }
                         print_prompt().await?;
@@ -142,18 +141,6 @@ async fn main() -> Result<(), Box<dyn Error>> {
                     &mut peers,
                     &mut registered,
                 ).await?;
-            }
-
-            // periodic re-discovery so peers who join after us still appear
-            _ = discover_tick.tick() => {
-                if registered {
-                    swarm.behaviour_mut().rendezvous.discover(
-                        Some(rendezvous::Namespace::from_static(CHAT_NAMESPACE)),
-                        None,
-                        None,
-                        server_peer_id,
-                    );
-                }
             }
 
             // graceful shutdown
@@ -213,6 +200,7 @@ async fn handle_user_input(
     swarm: &mut libp2p::Swarm<ClientBehaviour>,
     user: &mut User,
     peers: &[(PeerId, Multiaddr)],
+    nicknames: &mut HashMap<PeerId, String>,
     active_call: &mut Option<AudioCall>,
 ) -> Result<bool, Box<dyn Error>> {
     if input.is_empty() {
@@ -228,7 +216,11 @@ async fn handle_user_input(
                 println!("(no peers discovered yet)");
             } else {
                 for (i, (peer_id, addr)) in peers.iter().enumerate() {
-                    println!("  [{}] {} at {}", i, peer_id, addr);
+                    let name = match nicknames.get(peer_id) {
+                        Some(n) => n.clone(),
+                        None => peer_id.to_string(),
+                    };
+                    println!("  [{}] {} at {}", i, name, addr);
                 }
             }
         }
@@ -249,6 +241,22 @@ async fn handle_user_input(
                 //       arrives in handle_swarm_event below
             } else {
                 println!("invalid index");
+            }
+        }
+
+        cmd if cmd.starts_with("rename ") => {
+            let info = cmd["rename ".len()..].trim();
+            let mut split = info.split(' ');
+            let peerId : PeerId = PeerId::from_str(split.next().ok_or("usage: rename <index> <name>")?).map_err(|_| "invalid peer id")?;
+            let name = split.next().ok_or("usage: rename <index> <name>")?.to_string();
+            if peers.iter().any(|(id, _)| id == &peerId) {
+                let mut names = fs::OpenOptions::new().append(true).create(true).open("./src/user/names.txt")?;
+                writeln!(names, "{}:{}\n", peerId, name)?;
+                nicknames.insert(peerId, name);
+                println!("rename successful");
+            }
+            else{
+                println!("id does not exist");
             }
         }
         cmd if cmd.starts_with("send ") => {
@@ -318,7 +326,7 @@ async fn handle_swarm_event(
             swarm.add_external_address(address);
         }
 
-        SwarmEvent::ConnectionEstablished { peer_id, .. } if peer_id == server_peer_id => {
+        SwarmEvent::ConnectionEstablished { peer_id, endpoint, .. } if peer_id == server_peer_id => {
             async_println("connected to rendezvous server").await?;
             println!("\ncommands: list | connect <index> | call <index> | hangup | send <message> | quit");
             print_prompt().await?;
