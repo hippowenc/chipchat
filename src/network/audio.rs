@@ -38,8 +38,13 @@ impl AudioFrame {
        if data.len() < 12 {
            return Err("audio frame too short".into());
        }
-        let seq = u64::from_be_bytes(data[0..8].try_into()?);
-        let len = u64::from_be_bytes(data[8..12].try_into()?) as usize;
+        let seq = u64::from_be_bytes([
+            data[0], data[1], data[2], data[3],
+            data[4], data[5], data[6], data[7],
+        ]);
+        let len = u32::from_be_bytes([
+            data[8], data[9], data[10], data[11],
+        ]) as usize;
         if data.len() < 12 + len {
             return Err("audio frame truncated".into());
         }
@@ -103,9 +108,6 @@ pub async fn start_call(
                     frame.seq = seq;
                     seq += 1;
                     let bytes = frame.to_bytes();
-                    //write frame length prefix then frame
-                    let len = (bytes.len() as u32).to_be_bytes();
-                    if writer.write_all(&len).await.is_err() { break; }
                     if writer.write_all(&bytes).await.is_err() { break; }
                 }
                 _ = stop_send_rx.recv() => break,
@@ -120,13 +122,18 @@ pub async fn start_call(
         let mut next_seq: u64 = 0;
 
         loop {
-            let mut len_buf = [0u8; 4];
-            if reader.read_exact(&mut len_buf).await.is_err() { break; }
-            let len = u32::from_be_bytes(len_buf) as usize;
+            let mut header = [0u8; 12];
+            if reader.read_exact(&mut header).await.is_err() { break; }
 
-            //read frame bytes
-            let mut frame_buf = vec![0u8; len];
-            if reader.read_exact(&mut frame_buf).await.is_err() { break; }
+            let len_bytes: [u8; 4] = match header[8..12].try_into() {
+                Ok(b) => b,
+                Err(_) => break,
+            };
+            let len = u32::from_be_bytes(len_bytes) as usize;
+
+            let mut frame_buf = vec![0u8; 12 + len];
+            frame_buf[..12].copy_from_slice(&header);
+            if reader.read_exact(&mut frame_buf[12..]).await.is_err() { break; }
 
             match AudioFrame::from_bytes(&frame_buf) {
                 Ok(frame) => {
@@ -185,18 +192,23 @@ pub async fn handle_inbound_call(
             frame.seq = seq;
             seq += 1;
             let bytes = frame.to_bytes();
-            let len = (bytes.len() as u32).to_be_bytes();
-            if writer.write_all(&len).await.is_err() { break; }
             if writer.write_all(&bytes).await.is_err() { break; }
         }
     });
 
     loop {
-        let mut len_buf = [0u8; 4];
-        if reader.read_exact(&mut len_buf).await.is_err() { break; }
-        let len = u32::from_be_bytes(len_buf) as usize;
-        let mut frame_buf = vec![0u8; len];
-        if reader.read_exact(&mut frame_buf).await.is_err() { break; }
+        let mut header = [0u8; 12];
+        if reader.read_exact(&mut header).await.is_err() { break; }
+
+        let len_bytes: [u8; 4] = match header[8..12].try_into() {
+            Ok(b) => b,
+            Err(_) => break,
+        };
+        let len = u32::from_be_bytes(len_bytes) as usize;
+
+        let mut frame_buf = vec![0u8; 12 + len];
+        frame_buf[..12].copy_from_slice(&header);
+        if reader.read_exact(&mut frame_buf[12..]).await.is_err() { break; }
 
         match AudioFrame::from_bytes(&frame_buf) {
             Ok(frame) => {
