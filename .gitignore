@@ -17,5 +17,5 @@ Cargo.lock
 # Added by cargo
 
 /target
-test.txt
-identity.key
+src/user/*.key
+src/user/names.txt
