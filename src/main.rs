@@ -1,5 +1,8 @@
+use std::collections::HashMap;
 use std::error::Error;
 use std::fs;
+use std::fs::File;
+use std::io::BufWriter;
 use std::str::FromStr;
 use std::time::Duration;
 
@@ -110,6 +113,10 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let mut peers: Vec<(PeerId, Multiaddr)> = Vec::new();
     let mut registered = false;
     let mut active_call: Option<AudioCall> = None;
+    let mut nicknames: HashMap<PeerId, String> = load_nicknames();
+
+    //seeds nicknames
+
 
     // async I/O sources for the select! loop
     let mut stdin = BufReader::new(tokio::io::stdin()).lines();
@@ -124,7 +131,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
             maybe_line = stdin.next_line() => {
                 match maybe_line? {
                     Some(line) => {
-                        if handle_user_input(line.trim(), &mut swarm, &mut user, &peers, &mut active_call).await? {
+                        if handle_user_input(line.trim(), &mut swarm, &mut user, &peers, &mut active_call, &mut nicknames).await? {
                             break;
                         }
                         print_prompt().await?;
@@ -165,6 +172,20 @@ async fn main() -> Result<(), Box<dyn Error>> {
     }
 
     Ok(())
+}
+
+fn load_nicknames() -> HashMap<PeerId, String> {
+    let Ok(contents) = fs::read_to_string("src/user/names.txt") else {
+        return HashMap::new();
+    };
+    contents
+        .lines()
+        .filter_map(|line| {
+            let (peer_id_str, name) = line.split_once(' ')?;
+            let peer_id = peer_id_str.parse::<PeerId>().ok()?;
+            Some((peer_id, name.to_string()))
+        })
+        .collect()
 }
 
 // helper functions
@@ -214,6 +235,7 @@ async fn handle_user_input(
     user: &mut User,
     peers: &[(PeerId, Multiaddr)],
     active_call: &mut Option<AudioCall>,
+    nicknames: &mut HashMap<PeerId, String>,
 ) -> Result<bool, Box<dyn Error>> {
     if input.is_empty() {
         return Ok(false);
@@ -223,16 +245,28 @@ async fn handle_user_input(
     }
 
     match input {
+        "cmds" => {println!("\ncommands: cmds | list | connect <index> | rename <peerId> <name> | call <index> | hangup | send <message> | quit")}
         "list" => {
             if peers.is_empty() {
                 println!("(no peers discovered yet)");
             } else {
                 for (i, (peer_id, addr)) in peers.iter().enumerate() {
-                    println!("  [{}] {} at {}", i, peer_id, addr);
+                    let mut name = peer_id.to_string();
+                    if nicknames.contains_key(peer_id) {
+                        name = nicknames[peer_id].clone();
+                    }
+
+                    println!("  [{}] {} at {}", i, name, addr);
                 }
             }
         }
-        "quit" => return Ok(true),
+        "quit" => {
+            let contents: String = nicknames.iter()
+                .map(|(peer_id, name)| format!("{} {}\n", peer_id, name))
+                .collect();
+            fs::write("src/user/names.txt", contents)?;
+            return Ok(true)
+        }
         cmd if cmd.starts_with("connect ") => {
             let arg = cmd["connect ".len()..].trim();
             let idx: usize = match arg.parse() {
@@ -251,6 +285,15 @@ async fn handle_user_input(
                 println!("invalid index");
             }
         }
+
+        cmd if cmd.starts_with("rename ") => {
+            let text = cmd["rename ".len()..].trim();
+            if let Some((first, name)) = text.split_once(' ') {
+                let peerId = first.trim().parse::<PeerId>()?;
+               nicknames.insert(peerId, name.trim().into());
+            }
+        }
+
         cmd if cmd.starts_with("send ") => {
             let body = cmd["send ".len()..].trim().to_string();
             if body.is_empty() {
@@ -320,7 +363,7 @@ async fn handle_swarm_event(
 
         SwarmEvent::ConnectionEstablished { peer_id, .. } if peer_id == server_peer_id => {
             async_println("connected to rendezvous server").await?;
-            println!("\ncommands: list | connect <index> | call <index> | hangup | send <message> | quit");
+            println!("\ncommands: cmds | list | connect <index> | rename <peerId> <name> | call <index> | hangup | send <message> | quit");
             print_prompt().await?;
             swarm.behaviour_mut().rendezvous.register(
                 rendezvous::Namespace::from_static(CHAT_NAMESPACE),
