@@ -379,12 +379,10 @@ async fn handle_swarm_event(
         }
 
         SwarmEvent::ConnectionEstablished { peer_id, .. } => {
-            async_println(&format!("peer connected: {}", peer_id)).await?;
             // TODO: cryptographer kicks off Hello handshake here
         }
 
         SwarmEvent::ConnectionClosed { peer_id, .. } => {
-            async_println(&format!("peer disconnected: {}", peer_id)).await?;
         }
 
         SwarmEvent::Behaviour(ClientBehaviourEvent::Rendezvous(
@@ -421,20 +419,17 @@ async fn handle_swarm_event(
                     }
                 }
             }
-            async_println(&format!("(discovered {} peer(s))", peers.len())).await?;
         }
 
         //gossipsub events
         SwarmEvent::Behaviour(ClientBehaviourEvent::Gossipsub(
                                   gossipsub::Event::Subscribed { peer_id, .. },
                               )) => {
-            async_println(&format!("[+] {} joined the chat", peer_id)).await?;
         }
 
         SwarmEvent::Behaviour(ClientBehaviourEvent::Gossipsub(
                                   gossipsub::Event::Unsubscribed { peer_id, .. },
                               )) => {
-            async_println(&format!("[-] {} left the chat", peer_id)).await?;
         }
 
         SwarmEvent::Behaviour(ClientBehaviourEvent::Gossipsub(
