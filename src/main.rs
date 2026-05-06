@@ -28,6 +28,7 @@ use constants::*;
 use helper::{ConnectionState, async_println, handle_swarm_event, handle_user_input, load_nicknames, print_prompt};
 use network::behaviour::{build_gossipsub, ClientBehaviour};
 use network::gossip::chat_topic;
+use network::chat;
 use user::user::User;
 
 use libp2p_stream as stream;
@@ -41,6 +42,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let mut peers: Vec<(PeerId, Multiaddr)> = Vec::new();
     let mut registered = false;
     let mut active_call: Option<AudioCall> = None;
+    let mut active_chat: Option<chat::ChatSession> = None;
     let mut nicknames: HashMap<PeerId, String> = load_nicknames();
     let mut connection_state = ConnectionState::Disconnected;
     
@@ -101,10 +103,22 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .stream
         .new_control()
         .accept(StreamProtocol::new(AUDIO_PROTOCOL))?;
+    
+    let mut incoming_chats = swarm
+    .behaviour()
+    .stream
+    .new_control()
+        .accept(StreamProtocol::new(CHAT_PROTOCOL))?;
 
     tokio::spawn(async move {
         while let Some((peer_id, stream)) = incoming_calls.next().await {
             tokio::spawn(audio::handle_inbound_call(stream, peer_id));
+        }
+    });
+
+    tokio::spawn(async move {
+        while let Some((peer_id, stream)) = incoming_chats.next().await {
+            tokio::spawn(chat::handle_inbound_call(stream, peer_id));
         }
     });
     println!("connecting to rendezvous server...");
@@ -119,7 +133,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
             maybe_line = stdin.next_line() => {
                 match maybe_line? {
                     Some(line) => {
-                        if handle_user_input(line.trim(), &mut swarm, &mut user, &peers, &mut active_call, &mut nicknames, &mut connection_state).await? {
+                        if handle_user_input(line.trim(), &mut swarm, &mut user, &peers, &mut active_call, &mut active_chat, &mut nicknames, &mut connection_state).await? {
                             break;
                         }
                         print_prompt().await?;

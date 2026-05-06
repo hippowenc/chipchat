@@ -21,6 +21,7 @@ pub const GOSSIP_MESH_D_OUT: usize = 1;
 
 // audio streaming constants
 pub const AUDIO_PROTOCOL: &str = "/chat/audio/1.0.0";
+pub const CHAT_PROTOCOL: &str = "/chat/text/1.0.0";
 pub const AUDIO_FRAME_SIZE: usize = 320;
 pub const AUDIO_JITTER_BUFFER_MAX: u64 = 50;
 pub const AUDIO_FALLBACK_INPUT: &str = "audio_input.raw";

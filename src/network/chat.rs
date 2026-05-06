@@ -1,0 +1,76 @@
+use libp2p::{PeerId, StreamProtocol};
+use libp2p_stream::Control;
+use futures::io::{AsyncReadExt, AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::sync::mpsc;
+
+use crate::constants::CHAT_PROTOCOL;
+use crate::helper::async_println;
+
+pub struct ChatSession {
+    msg_tx: mpsc::Sender<String>,
+}
+
+impl ChatSession {
+    pub async fn send_message(&self, msg: String) -> Result<(), Box<dyn std::error::Error>> {
+        self.msg_tx.send(msg).await?;
+        Ok(())
+    }
+}
+
+pub async fn start_chat(
+    peer_id: PeerId,
+    mut control: Control,
+) -> Result<ChatSession, Box<dyn std::error::Error>> {
+    let stream = control
+        .open_stream(peer_id, StreamProtocol::new(CHAT_PROTOCOL))
+        .await
+        .map_err(|e| format!("failed to open chat stream to {}: {}", peer_id, e))?;
+
+    let (_reader, mut writer) = stream.split();
+
+    // Channel for taking strings from the UI and sending them to the network
+    let (msg_tx, mut msg_rx) = mpsc::channel::<String>(32);
+
+    tokio::spawn(async move {
+        while let Some(msg) = msg_rx.recv().await {
+            let mut bytes = msg.into_bytes();
+            bytes.push(b'\n');
+            if writer.write_all(&bytes).await.is_err() {
+                break;
+            }
+        }
+        let _ = writer.close().await;
+    });
+
+    Ok(ChatSession { msg_tx })
+}
+
+pub async fn handle_inbound_call(
+    stream: libp2p::Stream,
+    peer_id: PeerId,
+) {
+    let _ = async_println(&format!("[chat] incoming chat session from {}", peer_id)).await;
+    
+    let (reader, _writer) = stream.split();
+    let mut buf_reader = BufReader::new(reader);
+    let mut line = String::new();
+
+    loop {
+        line.clear();
+        match buf_reader.read_line(&mut line).await {
+            Ok(0) => {
+                // Stream was closed by the remote peer
+                let _ = async_println(&format!("[chat] session with {} ended", peer_id)).await;
+                break;
+            }
+            Ok(_) => {
+                // Print the received message, trimming the trailing newline
+                let _ = async_println(&format!("[{}] {}", peer_id, line.trim_end())).await;
+            }
+            Err(e) => {
+                let _ = async_println(&format!("[chat] read error from {}: {}", peer_id, e)).await;
+                break;
+            }
+        }
+    }
+}

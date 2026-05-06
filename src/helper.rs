@@ -6,6 +6,7 @@ use libp2p::{gossipsub, rendezvous, swarm::SwarmEvent, Multiaddr, PeerId};
 use tokio::io::AsyncWriteExt;
 use crate::constants::*;
 use crate::network::audio::{self, AudioCall};
+use crate::network::chat::{ChatSession};
 use crate::network::behaviour::{ClientBehaviour, ClientBehaviourEvent};
 use crate::network::gossip::{parse_inbound, publish};
 use crate::user::user::User;
@@ -54,6 +55,7 @@ pub async fn handle_user_input(
     user: &mut User,
     peers: &[(PeerId, Multiaddr)],
     active_call: &mut Option<AudioCall>,
+    active_chat: &mut Option<ChatSession>,
     nicknames: &mut HashMap<PeerId, String>,
     connection_state: &mut ConnectionState
 ) -> Result<bool, Box<dyn Error>> {
@@ -109,18 +111,6 @@ pub async fn handle_user_input(
             if let Some((first, name)) = text.split_once(' ') {
                 let peer_id = first.trim().parse::<PeerId>()?;
                 nicknames.insert(peer_id, name.trim().into());
-            }
-        }
-        cmd if cmd.starts_with("send ") => {
-            let body = cmd["send ".len()..].trim().to_string();
-            if body.is_empty() {
-                println!("usage: send <message>");
-                return Ok(false);
-            }
-            let signed = user.sign_message(body).await?;
-            match publish(&mut swarm.behaviour_mut().gossipsub, &signed) {
-                Ok(id) => println!("sent (id: {:?})", id),
-                Err(e) => println!("send error: {}", e),
             }
         }
         cmd if cmd.starts_with("call ") => {
