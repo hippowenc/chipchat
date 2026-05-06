@@ -3,16 +3,14 @@ use alloy_signer_local::PrivateKeySigner;
 use alloy_primitives::Address;
 use crate::crypto::message::{Message, Msg_type};
 pub struct User{
-    pub username:String,
     pub address: Address,
     pub signer: PrivateKeySigner,
 }
 
 impl User{
-    pub fn create_user(username:String, signer: PrivateKeySigner)-> User{
+    pub fn create_user(signer: PrivateKeySigner)-> User{
         let address = signer.address();
         User {
-            username,
             address,
             signer,
         }
