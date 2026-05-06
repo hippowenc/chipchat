@@ -15,6 +15,12 @@ impl ChatSession {
         self.msg_tx.send(msg).await?;
         Ok(())
     }
+
+    pub async fn hangup(self) -> Result<(), Box<dyn std::error::Error>> {
+        // By consuming `self`, `msg_tx` is dropped.
+        // This causes the background task to stop waiting on `msg_rx.recv().await` and the stream to be closed.
+        Ok(())
+    }
 }
 
 pub async fn start_chat(
@@ -45,7 +51,7 @@ pub async fn start_chat(
     Ok(ChatSession { msg_tx })
 }
 
-pub async fn handle_inbound_call(
+pub async fn handle_inbound_chat(
     stream: libp2p::Stream,
     peer_id: PeerId,
 ) {

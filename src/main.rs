@@ -118,7 +118,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
     tokio::spawn(async move {
         while let Some((peer_id, stream)) = incoming_chats.next().await {
-            tokio::spawn(chat::handle_inbound_call(stream, peer_id));
+            tokio::spawn(chat::handle_inbound_chat(stream, peer_id));
         }
     });
     println!("connecting to rendezvous server...");
@@ -149,6 +149,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
                     server_peer_id,
                     &mut peers,
                     &mut registered,
+                    &mut connection_state,
                 ).await?;
             }
 
