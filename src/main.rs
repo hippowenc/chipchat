@@ -15,6 +15,7 @@ use libp2p::{
     StreamProtocol,
 };
 use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::sync::mpsc;
 use tokio::time;
 
 mod constants;
@@ -25,7 +26,7 @@ mod user;
 mod util;
 
 use constants::*;
-use helper::{ConnectionState, async_println, handle_swarm_event, handle_user_input, load_nicknames, print_prompt};
+use helper::{ConnectionState, StateEvent, async_println, handle_swarm_event, handle_user_input, load_nicknames, print_prompt};
 use network::behaviour::{build_gossipsub, ClientBehaviour};
 use network::gossip::chat_topic;
 use network::chat;
@@ -41,10 +42,11 @@ async fn main() -> Result<(), Box<dyn Error>> {
     //this is where our application state is stored
     let mut peers: Vec<(PeerId, Multiaddr)> = Vec::new();
     let mut registered = false;
-    let mut active_call: Option<AudioCall> = None;
+    //let mut active_call: Option<AudioCall> = None;
     let mut active_chat: Option<chat::ChatSession> = None;
     let mut nicknames: HashMap<PeerId, String> = load_nicknames();
     let mut connection_state = ConnectionState::Disconnected;
+    let (state_tx, mut state_rx) = mpsc::channel::<StateEvent>(32);
     
     // load or generate secp256k1 signing key (Ethereum identity)
     let signer = if fs::exists(IDENTITY)? {
@@ -110,15 +112,19 @@ async fn main() -> Result<(), Box<dyn Error>> {
     .new_control()
         .accept(StreamProtocol::new(CHAT_PROTOCOL))?;
 
+    let state_tx_calls = state_tx.clone();
     tokio::spawn(async move {
         while let Some((peer_id, stream)) = incoming_calls.next().await {
-            tokio::spawn(audio::handle_inbound_call(stream, peer_id));
+            let tx = state_tx_calls.clone();
+            tokio::spawn(audio::handle_inbound_call(stream, peer_id, tx));
         }
     });
 
+    let state_tx_chats = state_tx.clone();
     tokio::spawn(async move {
         while let Some((peer_id, stream)) = incoming_chats.next().await {
-            tokio::spawn(chat::handle_inbound_chat(stream, peer_id));
+            let tx = state_tx_chats.clone();
+            tokio::spawn(chat::handle_inbound_chat(stream, peer_id, tx));
         }
     });
     println!("connecting to rendezvous server...");
@@ -133,7 +139,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
             maybe_line = stdin.next_line() => {
                 match maybe_line? {
                     Some(line) => {
-                        if handle_user_input(line.trim(), &mut swarm, &mut user, &peers, &mut active_call, &mut active_chat, &mut nicknames, &mut connection_state).await? {
+                        if handle_user_input(line.trim(), &mut swarm, &peers, &mut active_call, &mut active_chat, &mut nicknames, &mut connection_state, &state_tx).await? {
                             break;
                         }
                         print_prompt().await?;
@@ -151,6 +157,15 @@ async fn main() -> Result<(), Box<dyn Error>> {
                     &mut registered,
                     &mut connection_state,
                 ).await?;
+            }
+
+            Some(evt) = state_rx.recv() => {
+                match evt {
+                    StateEvent::ChatStarted(_) => connection_state = ConnectionState::Chatting,
+                    StateEvent::CallStarted(_) => connection_state = ConnectionState::Calling,
+                    StateEvent::ChatEnded(_)
+                    | StateEvent::CallEnded(_) => connection_state = ConnectionState::Available,
+                }
             }
 
             _ = discover_tick.tick() => {

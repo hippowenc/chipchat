@@ -4,12 +4,13 @@ use std::fs;
 
 use libp2p::{gossipsub, rendezvous, swarm::SwarmEvent, Multiaddr, PeerId};
 use tokio::io::AsyncWriteExt;
+use tokio::sync::mpsc;
 use crate::constants::*;
 use crate::network::audio::{self, AudioCall};
 use crate::network::chat::{ChatSession};
 use crate::network::behaviour::{ClientBehaviour, ClientBehaviourEvent};
 use crate::network::chat;
-use crate::network::gossip::{parse_inbound, publish};
+use crate::network::gossip::{parse_inbound};
 use crate::user::user::User;
 
 
@@ -18,6 +19,14 @@ pub enum ConnectionState{
     Available,
     Calling,
     Chatting,
+}
+
+#[derive(Debug)]
+pub enum StateEvent {
+    ChatStarted(PeerId),
+    ChatEnded(PeerId),
+    CallStarted(PeerId),
+    CallEnded(PeerId),
 }
 
 pub fn load_nicknames() -> HashMap<PeerId, String> {
@@ -53,12 +62,12 @@ pub async fn async_println(msg: &str) -> Result<(), Box<dyn Error>> {
 pub async fn handle_user_input(
     input: &str,
     swarm: &mut libp2p::Swarm<ClientBehaviour>,
-    user: &mut User,
     peers: &[(PeerId, Multiaddr)],
     active_call: &mut Option<AudioCall>,
     active_chat: &mut Option<ChatSession>,
     nicknames: &mut HashMap<PeerId, String>,
-    connection_state: &mut ConnectionState
+    connection_state: &mut ConnectionState,
+    state_tx: &mpsc::Sender<StateEvent>,
 ) -> Result<bool, Box<dyn Error>> {
     if input.is_empty() {
         return Ok(false);
@@ -139,7 +148,7 @@ pub async fn handle_user_input(
                         Ok(idx) => {
                             if let Some((peer_id, addr)) = peers.get(idx) {
                                 let control = swarm.behaviour().stream.new_control();
-                                match chat::start_chat(*peer_id, control).await {
+                                match chat::start_chat(*peer_id, control, state_tx.clone()).await {
                                     Ok(chat) => {
                                         *active_chat = Some(chat);
                                         *connection_state = ConnectionState::Chatting;
@@ -171,7 +180,7 @@ pub async fn handle_user_input(
                         Ok(idx) => {
                             if let Some((peer_id, _)) = peers.get(idx) {
                                 let control = swarm.behaviour().stream.new_control();
-                                match audio::start_call(*peer_id, control).await {
+                                match audio::start_call(*peer_id, control, state_tx.clone()).await {
                                     Ok(call) => {
                                         *active_call = Some(call);
                                         *connection_state = ConnectionState::Calling;

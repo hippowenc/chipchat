@@ -13,6 +13,7 @@ use crate::constants::{
     AUDIO_FALLBACK_INPUT,
     AUDIO_FALLBACK_OUTPUT,
 };
+use crate::helper::StateEvent;
 
 //a single audio frame sent over the network
 #[derive(Debug, Clone)]
@@ -76,6 +77,7 @@ impl AudioCall {
 pub async fn start_call(
     peer_id: PeerId,
     mut control: Control,
+    state_tx: mpsc::Sender<StateEvent>,
 ) -> Result<AudioCall, Box<dyn std::error::Error>> {
     //open a direct stream to the peer using our audio protocol
     let stream = control
@@ -155,6 +157,8 @@ pub async fn start_call(
                 Err(e) => eprintln!("[audio] bad frame: {}", e),
             }
         }
+
+        let _ = state_tx.send(StateEvent::CallEnded(peer_id)).await;
     });
 
     //when stop_rx fires, signal the send task
@@ -170,7 +174,9 @@ pub async fn start_call(
 pub async fn handle_inbound_call(
     stream: libp2p::Stream,
     peer_id: PeerId,
+    state_tx: mpsc::Sender<StateEvent>,
 ) {
+    let _ = state_tx.send(StateEvent::CallStarted(peer_id)).await;
     println!("[audio] incoming call from {}", peer_id);
     let (mut reader, mut writer) = stream.split();
 
@@ -223,6 +229,7 @@ pub async fn handle_inbound_call(
     }
 
     println!("[audio] call with {} ended", peer_id);
+    let _ = state_tx.send(StateEvent::CallEnded(peer_id)).await;
 }
 
 //captures audio from the default input device and sends frames

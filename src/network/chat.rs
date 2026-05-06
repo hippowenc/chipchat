@@ -4,7 +4,7 @@ use futures::io::{AsyncReadExt, AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::mpsc;
 
 use crate::constants::CHAT_PROTOCOL;
-use crate::helper::async_println;
+use crate::helper::{async_println, StateEvent};
 
 pub struct ChatSession {
     msg_tx: mpsc::Sender<String>,
@@ -26,6 +26,7 @@ impl ChatSession {
 pub async fn start_chat(
     peer_id: PeerId,
     mut control: Control,
+    state_tx: mpsc::Sender<StateEvent>,
 ) -> Result<ChatSession, Box<dyn std::error::Error>> {
     let stream = control
         .open_stream(peer_id, StreamProtocol::new(CHAT_PROTOCOL))
@@ -46,6 +47,7 @@ pub async fn start_chat(
             }
         }
         let _ = writer.close().await;
+        let _ = state_tx.send(StateEvent::ChatEnded(peer_id)).await;
     });
 
     Ok(ChatSession { msg_tx })
@@ -54,9 +56,11 @@ pub async fn start_chat(
 pub async fn handle_inbound_chat(
     stream: libp2p::Stream,
     peer_id: PeerId,
+    state_tx: mpsc::Sender<StateEvent>,
 ) {
+    let _ = state_tx.send(StateEvent::ChatStarted(peer_id)).await;
     let _ = async_println(&format!("[chat] incoming chat session from {}", peer_id)).await;
-    
+
     let (reader, _writer) = stream.split();
     let mut buf_reader = BufReader::new(reader);
     let mut line = String::new();
@@ -65,12 +69,10 @@ pub async fn handle_inbound_chat(
         line.clear();
         match buf_reader.read_line(&mut line).await {
             Ok(0) => {
-                // Stream was closed by the remote peer
                 let _ = async_println(&format!("[chat] session with {} ended", peer_id)).await;
                 break;
             }
             Ok(_) => {
-                // Print the received message, trimming the trailing newline
                 let _ = async_println(&format!("[{}] {}", peer_id, line.trim_end())).await;
             }
             Err(e) => {
@@ -79,4 +81,6 @@ pub async fn handle_inbound_chat(
             }
         }
     }
+
+    let _ = state_tx.send(StateEvent::ChatEnded(peer_id)).await;
 }
