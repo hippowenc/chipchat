@@ -4,18 +4,29 @@ use std::fs;
 
 use libp2p::{gossipsub, rendezvous, swarm::SwarmEvent, Multiaddr, PeerId};
 use tokio::io::AsyncWriteExt;
+use tokio::sync::mpsc;
 use crate::constants::*;
 use crate::network::audio::{self, AudioCall};
+use crate::network::chat::{ChatSession};
 use crate::network::behaviour::{ClientBehaviour, ClientBehaviourEvent};
-use crate::network::gossip::{parse_inbound, publish};
+use crate::network::chat;
+use crate::network::gossip::{parse_inbound};
 use crate::user::user::User;
 
 
-pub enum ConnectionState{
+pub enum ConnectionState {
     Disconnected,
     Available,
-    Calling,
-    Chatting,
+    Calling(AudioCall),
+    Chatting(ChatSession),
+}
+
+#[derive(Debug)]
+pub enum StateEvent {
+    ChatStarted(PeerId, ChatSession),
+    ChatEnded(PeerId),
+    CallStarted(PeerId, AudioCall),
+    CallEnded(PeerId),
 }
 
 pub fn load_nicknames() -> HashMap<PeerId, String> {
@@ -51,11 +62,10 @@ pub async fn async_println(msg: &str) -> Result<(), Box<dyn Error>> {
 pub async fn handle_user_input(
     input: &str,
     swarm: &mut libp2p::Swarm<ClientBehaviour>,
-    user: &mut User,
     peers: &[(PeerId, Multiaddr)],
-    active_call: &mut Option<AudioCall>,
     nicknames: &mut HashMap<PeerId, String>,
-    connection_state: &mut ConnectionState
+    connection_state: &mut ConnectionState,
+    state_tx: &mpsc::Sender<StateEvent>,
 ) -> Result<bool, Box<dyn Error>> {
     if input.is_empty() {
         return Ok(false);
@@ -63,109 +73,107 @@ pub async fn handle_user_input(
     if input.starts_with('\x1b') || input.bytes().any(|b| b < 0x20 && b != b'\t') {
         return Ok(false);
     }
-
-    match input {
-        "cmds" => println!("\ncommands: cmds | list | connect <index> | rename <peerId> <name> | call <index> | hangup | send <message> | quit"),
-        "list" => {
-            if peers.is_empty() {
-                println!("(no peers discovered yet)");
-            } else {
-                for (i, (peer_id, addr)) in peers.iter().enumerate() {
-                    let name = if let Some(n) = nicknames.get(peer_id) {
-                        n.clone()
-                    } else {
-                        peer_id.to_string()
-                    };
-                    println!("  [{}] {} at {}", i, name, addr);
-                }
-            }
-        }
-        "quit" => {
-            let contents: String = nicknames
-                .iter()
-                .map(|(peer_id, name)| format!("{} {}\n", peer_id, name))
-                .collect();
-            fs::write("src/user/names.txt", contents)?;
-            return Ok(true);
-        }
-        cmd if cmd.starts_with("connect ") => {
-            let arg = cmd["connect ".len()..].trim();
-            match arg.parse::<usize>() {
-                Ok(idx) => {
-                    if let Some((peer_id, addr)) = peers.get(idx) {
-
-                        println!("connecting to {}...", peer_id);
-                        swarm.dial(addr.clone())?;
-                        *connection_state = ConnectionState::Chatting;
-                    } else {
-                        println!("invalid index");
+    match connection_state {
+        ConnectionState::Calling(_) | ConnectionState::Chatting(_) => {
+            match input {
+                "cmds" => println!("\ncommands: hangup"),
+                "hangup" => {
+                    let prev = std::mem::replace(connection_state, ConnectionState::Available);
+                    match prev {
+                        ConnectionState::Calling(call) => match call.hangup().await {
+                            Ok(_) => println!("call ended"),
+                            Err(e) => println!("hangup error: {}", e),
+                        },
+                        ConnectionState::Chatting(chat) => match chat.hangup().await {
+                            Ok(_) => println!("chat session ended"),
+                            Err(e) => println!("chat session error: {}", e),
+                        },
+                        _ => unreachable!(),
                     }
                 }
-                Err(_) => println!("usage: connect <number>"),
+                _ => {
+                    if let ConnectionState::Chatting(chat) = connection_state {
+                        chat.send_message(input.to_string()).await?;
+                    }
+                }
             }
         }
-        cmd if cmd.starts_with("rename ") => {
-            let text = cmd["rename ".len()..].trim();
-            if let Some((first, name)) = text.split_once(' ') {
-                let peer_id = first.trim().parse::<PeerId>()?;
-                nicknames.insert(peer_id, name.trim().into());
-            }
-        }
-        cmd if cmd.starts_with("send ") => {
-            let body = cmd["send ".len()..].trim().to_string();
-            if body.is_empty() {
-                println!("usage: send <message>");
-                return Ok(false);
-            }
-            let signed = user.sign_message(body).await?;
-            match publish(&mut swarm.behaviour_mut().gossipsub, &signed) {
-                Ok(id) => println!("sent (id: {:?})", id),
-                Err(e) => println!("send error: {}", e),
-            }
-        }
-        cmd if cmd.starts_with("call ") => {
-            if active_call.is_some() {
-                println!("already in a call");
-                return Ok(false);
-            }
-            let arg = cmd["call ".len()..].trim();
-            match arg.parse::<usize>() {
-                Ok(idx) => {
-                    if let Some((peer_id, _)) = peers.get(idx) {
-                        let control = swarm.behaviour().stream.new_control();
-                        match audio::start_call(*peer_id, control).await {
-                            Ok(call) => {
-                                *active_call = Some(call);
-                                *connection_state = ConnectionState::Calling;
-                                println!("call started with {}", peer_id);
-                            }
-                            Err(e) => println!("call failed: {}", e),
+        ConnectionState::Available => {
+            match input {
+                "cmds" => println!("\ncommands: cmds | list | connect <index> | rename <peerId> <name> | call <index> | send <message> | quit"),
+                "list" => {
+                    if peers.is_empty() {
+                        println!("(no peers discovered yet)");
+                    } else {
+                        for (i, (peer_id, addr)) in peers.iter().enumerate() {
+                            let name = if let Some(n) = nicknames.get(peer_id) {
+                                n.clone()
+                            } else {
+                                peer_id.to_string()
+                            };
+                            println!("  [{}] {} at {}", i, name, addr);
                         }
-                    } else {
-                        println!("invalid index");
                     }
                 }
-                Err(_) => println!("usage: call <number>"),
+                "quit" => {
+                    let contents: String = nicknames
+                        .iter()
+                        .map(|(peer_id, name)| format!("{} {}\n", peer_id, name))
+                        .collect();
+                    fs::write("src/user/names.txt", contents)?;
+                    return Ok(true);
+                }
+                cmd if cmd.starts_with("connect ") => {
+                    let arg = cmd["connect ".len()..].trim();
+                    match arg.parse::<usize>() {
+                        Ok(idx) => {
+                            if let Some((peer_id, _)) = peers.get(idx) {
+                                let control = swarm.behaviour().stream.new_control();
+                                match chat::start_chat(*peer_id, control, state_tx.clone()).await {
+                                    Ok(chat) => {
+                                        *connection_state = ConnectionState::Chatting(chat);
+                                    }
+                                    Err(e) => println!("chat failed {}", e),
+                                }
+                                println!("connecting to {}...", peer_id);
+                            } else {
+                                println!("invalid index");
+                            }
+                        }
+                        Err(_) => println!("usage: connect <number>"),
+                    }
+                }
+                cmd if cmd.starts_with("rename ") => {
+                    let text = cmd["rename ".len()..].trim();
+                    if let Some((first, name)) = text.split_once(' ') {
+                        let peer_id = first.trim().parse::<PeerId>()?;
+                        nicknames.insert(peer_id, name.trim().into());
+                    }
+                }
+                cmd if cmd.starts_with("call ") => {
+                    let arg = cmd["call ".len()..].trim();
+                    match arg.parse::<usize>() {
+                        Ok(idx) => {
+                            if let Some((peer_id, _)) = peers.get(idx) {
+                                let control = swarm.behaviour().stream.new_control();
+                                match audio::start_call(*peer_id, control, state_tx.clone()).await {
+                                    Ok(call) => {
+                                        *connection_state = ConnectionState::Calling(call);
+                                        println!("call started with {}", peer_id);
+                                    }
+                                    Err(e) => println!("call failed: {}", e),
+                                }
+                            } else {
+                                println!("invalid index");
+                            }
+                        }
+                        Err(_) => println!("usage: call <number>"),
+                    }
+                }
+                _ => println!("unknown command"),
             }
         }
-        "hangup" => match connection_state {
-            ConnectionState::Calling => match active_call.take() {
-                Some(call) => match call.hangup().await {
-                    Ok(_) => { *connection_state = ConnectionState::Available; println!("call ended");
-                    }
-                    Err(e) => println!("hangup error: {}", e),
-                },
-                None => println!("no active call"),
-            },
-            ConnectionState::Chatting => {
-                // disconnect from active chat peer, set state back
-                *connection_state = ConnectionState::Available;
-                println!("chat ended");
-            }
-            _ => println!("nothing to hang up"),
-        },
-
-        _ => println!("unknown command"),
+        ConnectionState::Disconnected => {}
     }
     Ok(false)
 }
@@ -176,6 +184,7 @@ pub async fn handle_swarm_event(
     server_peer_id: PeerId,
     peers: &mut Vec<(PeerId, Multiaddr)>,
     registered: &mut bool,
+    connection_state: &mut ConnectionState,
 ) -> Result<(), Box<dyn Error>> {
     match event {
         SwarmEvent::NewListenAddr { address, .. } => {
@@ -185,6 +194,7 @@ pub async fn handle_swarm_event(
         SwarmEvent::ConnectionEstablished { peer_id, .. } if peer_id == server_peer_id => {
             async_println("connected to rendezvous server").await?;
             println!("\ncommands: cmds | list | connect <index> | rename <peerId> <name> | call <index> | hangup | send <message> | quit");
+            *connection_state = ConnectionState::Available;
             print_prompt().await?;
             swarm.behaviour_mut().rendezvous.register(
                 rendezvous::Namespace::from_static(CHAT_NAMESPACE),

@@ -13,6 +13,7 @@ use crate::constants::{
     AUDIO_FALLBACK_INPUT,
     AUDIO_FALLBACK_OUTPUT,
 };
+use crate::helper::StateEvent;
 
 //a single audio frame sent over the network
 #[derive(Debug, Clone)]
@@ -56,6 +57,7 @@ impl AudioFrame {
 }
 
 //manages the state of an active audio call
+#[derive(Debug)]
 pub struct AudioCall {
     //channel to signal the capture task to stop
     stop_tx: mpsc::Sender<()>,
@@ -76,6 +78,7 @@ impl AudioCall {
 pub async fn start_call(
     peer_id: PeerId,
     mut control: Control,
+    state_tx: mpsc::Sender<StateEvent>,
 ) -> Result<AudioCall, Box<dyn std::error::Error>> {
     //open a direct stream to the peer using our audio protocol
     let stream = control
@@ -155,13 +158,14 @@ pub async fn start_call(
                 Err(e) => eprintln!("[audio] bad frame: {}", e),
             }
         }
+
+        let _ = state_tx.send(StateEvent::CallEnded(peer_id)).await;
     });
 
     //when stop_rx fires, signal the send task
     tokio::spawn(async move {
-        if stop_rx.recv().await.is_some() {
-            let _ = stop_send_tx.send(()).await;
-        }
+        let _ = stop_rx.recv().await;
+        let _ = stop_send_tx.send(()).await;
     });
 
     Ok(AudioCall { stop_tx })
@@ -170,6 +174,7 @@ pub async fn start_call(
 pub async fn handle_inbound_call(
     stream: libp2p::Stream,
     peer_id: PeerId,
+    state_tx: mpsc::Sender<StateEvent>,
 ) {
     println!("[audio] incoming call from {}", peer_id);
     let (mut reader, mut writer) = stream.split();
@@ -177,6 +182,9 @@ pub async fn handle_inbound_call(
     //BTreeMap jitter buffer for inbound frames
     let mut jitter_buf: BTreeMap<u64, AudioFrame> = BTreeMap::new();
     let mut next_seq: u64 = 0;
+
+    //channel for hangup signaling
+    let (stop_tx, mut stop_rx) = mpsc::channel::<()>(1);
 
     //capture our own mic and send back
     let (frame_tx, mut frame_rx) = mpsc::channel::<AudioFrame>(64);
@@ -186,15 +194,31 @@ pub async fn handle_inbound_call(
         }
     });
 
+    let (stop_send_tx, mut stop_send_rx) = mpsc::channel::<()>(1);
     tokio::spawn(async move {
         let mut seq: u64 = 0;
-        while let Some(mut frame) = frame_rx.recv().await {
-            frame.seq = seq;
-            seq += 1;
-            let bytes = frame.to_bytes();
-            if writer.write_all(&bytes).await.is_err() { break; }
+        loop {
+            tokio::select! {
+                Some(mut frame) = frame_rx.recv() => {
+                    frame.seq = seq;
+                    seq += 1;
+                    let bytes = frame.to_bytes();
+                    if writer.write_all(&bytes).await.is_err() { break; }
+                }
+                _ = stop_send_rx.recv() => break,
+            }
         }
+        let _ = writer.close().await;
     });
+
+    //when stop_rx fires, signal the send task
+    tokio::spawn(async move {
+        let _ = stop_rx.recv().await;
+        let _ = stop_send_tx.send(()).await;
+    });
+
+    let call = AudioCall { stop_tx };
+    let _ = state_tx.send(StateEvent::CallStarted(peer_id, call)).await;
 
     loop {
         let mut header = [0u8; 12];
@@ -223,6 +247,7 @@ pub async fn handle_inbound_call(
     }
 
     println!("[audio] call with {} ended", peer_id);
+    let _ = state_tx.send(StateEvent::CallEnded(peer_id)).await;
 }
 
 //captures audio from the default input device and sends frames
