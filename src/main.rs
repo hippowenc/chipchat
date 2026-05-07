@@ -33,7 +33,7 @@ use network::chat;
 use user::user::User;
 
 use libp2p_stream as stream;
-use crate::network::audio::{self, AudioCall};
+use crate::network::audio;
 
 
 #[tokio::main]
@@ -42,8 +42,6 @@ async fn main() -> Result<(), Box<dyn Error>> {
     //this is where our application state is stored
     let mut peers: Vec<(PeerId, Multiaddr)> = Vec::new();
     let mut registered = false;
-    //let mut active_call: Option<AudioCall> = None;
-    let mut active_chat: Option<chat::ChatSession> = None;
     let mut nicknames: HashMap<PeerId, String> = load_nicknames();
     let mut connection_state = ConnectionState::Disconnected;
     let (state_tx, mut state_rx) = mpsc::channel::<StateEvent>(32);
@@ -112,6 +110,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     .new_control()
         .accept(StreamProtocol::new(CHAT_PROTOCOL))?;
 
+    //clones the transmitter
     let state_tx_calls = state_tx.clone();
     tokio::spawn(async move {
         while let Some((peer_id, stream)) = incoming_calls.next().await {
@@ -139,7 +138,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
             maybe_line = stdin.next_line() => {
                 match maybe_line? {
                     Some(line) => {
-                        if handle_user_input(line.trim(), &mut swarm, &peers, &mut active_call, &mut active_chat, &mut nicknames, &mut connection_state, &state_tx).await? {
+                        if handle_user_input(line.trim(), &mut swarm, &peers, &mut nicknames, &mut connection_state, &state_tx).await? {
                             break;
                         }
                         print_prompt().await?;
@@ -161,8 +160,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
             Some(evt) = state_rx.recv() => {
                 match evt {
-                    StateEvent::ChatStarted(_) => connection_state = ConnectionState::Chatting,
-                    StateEvent::CallStarted(_) => connection_state = ConnectionState::Calling,
+                    StateEvent::ChatStarted(_, chat) => connection_state = ConnectionState::Chatting(chat),
+                    StateEvent::CallStarted(_, call) => connection_state = ConnectionState::Calling(call),
                     StateEvent::ChatEnded(_)
                     | StateEvent::CallEnded(_) => connection_state = ConnectionState::Available,
                 }

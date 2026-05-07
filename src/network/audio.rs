@@ -57,6 +57,7 @@ impl AudioFrame {
 }
 
 //manages the state of an active audio call
+#[derive(Debug)]
 pub struct AudioCall {
     //channel to signal the capture task to stop
     stop_tx: mpsc::Sender<()>,
@@ -163,9 +164,8 @@ pub async fn start_call(
 
     //when stop_rx fires, signal the send task
     tokio::spawn(async move {
-        if stop_rx.recv().await.is_some() {
-            let _ = stop_send_tx.send(()).await;
-        }
+        let _ = stop_rx.recv().await;
+        let _ = stop_send_tx.send(()).await;
     });
 
     Ok(AudioCall { stop_tx })
@@ -176,13 +176,15 @@ pub async fn handle_inbound_call(
     peer_id: PeerId,
     state_tx: mpsc::Sender<StateEvent>,
 ) {
-    let _ = state_tx.send(StateEvent::CallStarted(peer_id)).await;
     println!("[audio] incoming call from {}", peer_id);
     let (mut reader, mut writer) = stream.split();
 
     //BTreeMap jitter buffer for inbound frames
     let mut jitter_buf: BTreeMap<u64, AudioFrame> = BTreeMap::new();
     let mut next_seq: u64 = 0;
+
+    //channel for hangup signaling
+    let (stop_tx, mut stop_rx) = mpsc::channel::<()>(1);
 
     //capture our own mic and send back
     let (frame_tx, mut frame_rx) = mpsc::channel::<AudioFrame>(64);
@@ -192,15 +194,31 @@ pub async fn handle_inbound_call(
         }
     });
 
+    let (stop_send_tx, mut stop_send_rx) = mpsc::channel::<()>(1);
     tokio::spawn(async move {
         let mut seq: u64 = 0;
-        while let Some(mut frame) = frame_rx.recv().await {
-            frame.seq = seq;
-            seq += 1;
-            let bytes = frame.to_bytes();
-            if writer.write_all(&bytes).await.is_err() { break; }
+        loop {
+            tokio::select! {
+                Some(mut frame) = frame_rx.recv() => {
+                    frame.seq = seq;
+                    seq += 1;
+                    let bytes = frame.to_bytes();
+                    if writer.write_all(&bytes).await.is_err() { break; }
+                }
+                _ = stop_send_rx.recv() => break,
+            }
         }
+        let _ = writer.close().await;
     });
+
+    //when stop_rx fires, signal the send task
+    tokio::spawn(async move {
+        let _ = stop_rx.recv().await;
+        let _ = stop_send_tx.send(()).await;
+    });
+
+    let call = AudioCall { stop_tx };
+    let _ = state_tx.send(StateEvent::CallStarted(peer_id, call)).await;
 
     loop {
         let mut header = [0u8; 12];

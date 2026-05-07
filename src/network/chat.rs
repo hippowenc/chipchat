@@ -6,6 +6,7 @@ use tokio::sync::mpsc;
 use crate::constants::CHAT_PROTOCOL;
 use crate::helper::{async_println, StateEvent};
 
+#[derive(Debug)]
 pub struct ChatSession {
     msg_tx: mpsc::Sender<String>,
 }
@@ -33,7 +34,7 @@ pub async fn start_chat(
         .await
         .map_err(|e| format!("failed to open chat stream to {}: {}", peer_id, e))?;
 
-    let (_reader, mut writer) = stream.split();
+    let (reader, mut writer) = stream.split();
 
     // Channel for taking strings from the UI and sending them to the network
     let (msg_tx, mut msg_rx) = mpsc::channel::<String>(32);
@@ -47,6 +48,27 @@ pub async fn start_chat(
             }
         }
         let _ = writer.close().await;
+    });
+
+    tokio::spawn(async move {
+        let mut buf_reader = BufReader::new(reader);
+        let mut line = String::new();
+        loop {
+            line.clear();
+            match buf_reader.read_line(&mut line).await {
+                Ok(0) => {
+                    let _ = async_println(&format!("[chat] session with {} ended", peer_id)).await;
+                    break;
+                }
+                Ok(_) => {
+                    let _ = async_println(&format!("[{}] {}", peer_id, line.trim_end())).await;
+                }
+                Err(e) => {
+                    let _ = async_println(&format!("[chat] read error from {}: {}", peer_id, e)).await;
+                    break;
+                }
+            }
+        }
         let _ = state_tx.send(StateEvent::ChatEnded(peer_id)).await;
     });
 
@@ -58,13 +80,27 @@ pub async fn handle_inbound_chat(
     peer_id: PeerId,
     state_tx: mpsc::Sender<StateEvent>,
 ) {
-    let _ = state_tx.send(StateEvent::ChatStarted(peer_id)).await;
     let _ = async_println(&format!("[chat] incoming chat session from {}", peer_id)).await;
 
-    let (reader, _writer) = stream.split();
+    let (reader, mut writer) = stream.split();
+
+    let (msg_tx, mut msg_rx) = mpsc::channel::<String>(32);
+    tokio::spawn(async move {
+        while let Some(msg) = msg_rx.recv().await {
+            let mut bytes = msg.into_bytes();
+            bytes.push(b'\n');
+            if writer.write_all(&bytes).await.is_err() {
+                break;
+            }
+        }
+        let _ = writer.close().await;
+    });
+
+    let session = ChatSession { msg_tx };
+    let _ = state_tx.send(StateEvent::ChatStarted(peer_id, session)).await;
+
     let mut buf_reader = BufReader::new(reader);
     let mut line = String::new();
-
     loop {
         line.clear();
         match buf_reader.read_line(&mut line).await {

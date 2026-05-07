@@ -14,18 +14,18 @@ use crate::network::gossip::{parse_inbound};
 use crate::user::user::User;
 
 
-pub enum ConnectionState{
+pub enum ConnectionState {
     Disconnected,
     Available,
-    Calling,
-    Chatting,
+    Calling(AudioCall),
+    Chatting(ChatSession),
 }
 
 #[derive(Debug)]
 pub enum StateEvent {
-    ChatStarted(PeerId),
+    ChatStarted(PeerId, ChatSession),
     ChatEnded(PeerId),
-    CallStarted(PeerId),
+    CallStarted(PeerId, AudioCall),
     CallEnded(PeerId),
 }
 
@@ -63,8 +63,6 @@ pub async fn handle_user_input(
     input: &str,
     swarm: &mut libp2p::Swarm<ClientBehaviour>,
     peers: &[(PeerId, Multiaddr)],
-    active_call: &mut Option<AudioCall>,
-    active_chat: &mut Option<ChatSession>,
     nicknames: &mut HashMap<PeerId, String>,
     connection_state: &mut ConnectionState,
     state_tx: &mpsc::Sender<StateEvent>,
@@ -75,49 +73,32 @@ pub async fn handle_user_input(
     if input.starts_with('\x1b') || input.bytes().any(|b| b < 0x20 && b != b'\t') {
         return Ok(false);
     }
-    match connection_state{
-        ConnectionState::Calling | ConnectionState::Chatting => {
-            match input{
-                "cmds" => {println!("\ncommands: hangup")}
-                "hangup" => match connection_state {
-                    ConnectionState::Calling => match active_call.take() {
-                        Some(call) => match call.hangup().await {
-                            Ok(_) => { *connection_state = ConnectionState::Available; println!("call ended");
-                            }
+    match connection_state {
+        ConnectionState::Calling(_) | ConnectionState::Chatting(_) => {
+            match input {
+                "cmds" => println!("\ncommands: hangup"),
+                "hangup" => {
+                    let prev = std::mem::replace(connection_state, ConnectionState::Available);
+                    match prev {
+                        ConnectionState::Calling(call) => match call.hangup().await {
+                            Ok(_) => println!("call ended"),
                             Err(e) => println!("hangup error: {}", e),
                         },
-                        None => println!("no active call"),
-                    },
-                    ConnectionState::Chatting => match active_chat.take(){
-                        Some(chat_session) => match chat_session.hangup().await {
-                            Ok(_) => { *connection_state = ConnectionState::Available; println!("chat session ended");}
+                        ConnectionState::Chatting(chat) => match chat.hangup().await {
+                            Ok(_) => println!("chat session ended"),
                             Err(e) => println!("chat session error: {}", e),
-                        }
-                        None => println!("no active chat"),
-                    },
-
-                    _ => println!("nothing to hang up"),
-                },
-
-                //not a keyword, send text along
+                        },
+                        _ => unreachable!(),
+                    }
+                }
                 _ => {
-                    match *connection_state {
-                        ConnectionState::Chatting => {
-                            match active_chat{
-                                Some(val) => {val.send_message(input.to_string()).await?;}
-                                None => {println!("no active chat")}
-                            }
-                        }
-                        ConnectionState::Calling => {
-                            //do nothing
-                        }
-                        _ => {println!("no active connection")}
+                    if let ConnectionState::Chatting(chat) = connection_state {
+                        chat.send_message(input.to_string()).await?;
                     }
                 }
             }
         }
         ConnectionState::Available => {
-
             match input {
                 "cmds" => println!("\ncommands: cmds | list | connect <index> | rename <peerId> <name> | call <index> | send <message> | quit"),
                 "list" => {
@@ -146,14 +127,13 @@ pub async fn handle_user_input(
                     let arg = cmd["connect ".len()..].trim();
                     match arg.parse::<usize>() {
                         Ok(idx) => {
-                            if let Some((peer_id, addr)) = peers.get(idx) {
+                            if let Some((peer_id, _)) = peers.get(idx) {
                                 let control = swarm.behaviour().stream.new_control();
                                 match chat::start_chat(*peer_id, control, state_tx.clone()).await {
                                     Ok(chat) => {
-                                        *active_chat = Some(chat);
-                                        *connection_state = ConnectionState::Chatting;
+                                        *connection_state = ConnectionState::Chatting(chat);
                                     }
-                                    Err(e) => {println!("chat failed {}", e)}
+                                    Err(e) => println!("chat failed {}", e),
                                 }
                                 println!("connecting to {}...", peer_id);
                             } else {
@@ -171,10 +151,6 @@ pub async fn handle_user_input(
                     }
                 }
                 cmd if cmd.starts_with("call ") => {
-                    if active_call.is_some() {
-                        println!("already in a call");
-                        return Ok(false);
-                    }
                     let arg = cmd["call ".len()..].trim();
                     match arg.parse::<usize>() {
                         Ok(idx) => {
@@ -182,8 +158,7 @@ pub async fn handle_user_input(
                                 let control = swarm.behaviour().stream.new_control();
                                 match audio::start_call(*peer_id, control, state_tx.clone()).await {
                                     Ok(call) => {
-                                        *active_call = Some(call);
-                                        *connection_state = ConnectionState::Calling;
+                                        *connection_state = ConnectionState::Calling(call);
                                         println!("call started with {}", peer_id);
                                     }
                                     Err(e) => println!("call failed: {}", e),
@@ -195,14 +170,10 @@ pub async fn handle_user_input(
                         Err(_) => println!("usage: call <number>"),
                     }
                 }
-
-
                 _ => println!("unknown command"),
             }
         }
-        ConnectionState::Disconnected => {
-
-        }
+        ConnectionState::Disconnected => {}
     }
     Ok(false)
 }
