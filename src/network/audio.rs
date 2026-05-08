@@ -3,7 +3,7 @@ use cpal::StreamConfig;
 use futures::io::{AsyncReadExt, AsyncWriteExt};
 use libp2p::{StreamProtocol, PeerId};
 use libp2p_stream::Control;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use tokio::sync::mpsc;
 use crate::constants::{
@@ -119,8 +119,8 @@ pub async fn start_call(
         let _ = writer.close().await;
     });
 
+    let playback_tx = start_playback();
     tokio::spawn(async move {
-        //holds frames that are out of order by seq number
         let mut jitter_buf: BTreeMap<u64, AudioFrame> = BTreeMap::new();
         let mut next_seq: u64 = 0;
 
@@ -142,13 +142,12 @@ pub async fn start_call(
                 Ok(frame) => {
                     jitter_buf.insert(frame.seq, frame);
 
-                    //drain any contiguous frames from the buffer
                     while let Some(frame) = jitter_buf.remove(&next_seq) {
-                        play_audio_frame(&frame);
+                        let _ = playback_tx.try_send(frame);
                         next_seq += 1;
                     }
 
-                    //drop very old frames to prevent unbounded buffer growth
+
                     if let Some(&oldest) = jitter_buf.keys().next() {
                         if oldest + AUDIO_JITTER_BUFFER_MAX < next_seq {
                             jitter_buf.remove(&oldest);
@@ -219,6 +218,7 @@ pub async fn handle_inbound_call(
 
     let call = AudioCall { stop_tx };
     let _ = state_tx.send(StateEvent::CallStarted(peer_id, call)).await;
+    let playback_tx = start_playback();
 
     loop {
         let mut header = [0u8; 12];
@@ -238,7 +238,7 @@ pub async fn handle_inbound_call(
             Ok(frame) => {
                 jitter_buf.insert(frame.seq, frame);
                 while let Some(frame) = jitter_buf.remove(&next_seq) {
-                    play_audio_frame(&frame);
+                    let _ = playback_tx.try_send(frame);
                     next_seq += 1;
                 }
             }
@@ -341,61 +341,52 @@ async fn capture_from_file(
     Ok(())
 }
 
-//plays a single audio frame to the default output device.
-//falls back gracefully if no output device exists.
-fn play_audio_frame(frame: &AudioFrame) {
-    let host = cpal::default_host();
-    let device = match host.default_output_device() {
-        Some(d) => d,
-        None => {
-            //headless fallback
-            let _ = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(AUDIO_FALLBACK_OUTPUT)
-                .map(|mut f| {
-                    use std::io::Write;
-                    let _ = f.write_all(&frame.samples);
-                });
-            return;
-        }
-    };
-
-    let config: StreamConfig = match device.default_output_config() {
-        Ok(c) => c.into(),
-        Err(e) => {
-            eprintln!("[audio] no output config {}", e);
-            return;
-        }
-    };
-
-    //convert bytes back fo f32 samples
-    let samples: Vec<f32> = frame.samples
-        .chunks_exact(4)
-        .filter_map(|b| b.try_into().ok().map(f32::from_le_bytes))
-        .collect();
-
-    let samples = Arc::new(Mutex::new(samples));
-    let samples_clone = Arc::clone(&samples);
-    let mut pos = 0usize;
-
-    let stream = device.build_output_stream(
-        &config,
-        move |data: &mut [f32], _| {
-            if let Ok(s) = samples_clone.lock() {
-                for sample in data.iter_mut() {
-                    *sample = if pos < s.len() { s[pos] } else { 0.0 };
-                    pos += 1;
+fn start_playback() -> std::sync::mpsc::SyncSender<AudioFrame> {
+    let (tx, rx) = std::sync::mpsc::sync_channel::<AudioFrame>(64);
+    std::thread::spawn(move || {
+        let host = cpal::default_host();
+        let device = match host.default_output_device() {
+            Some(d) => d,
+            None => {
+                while let Ok(frame) = rx.recv() {
+                    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(AUDIO_FALLBACK_OUTPUT) {
+                        use std::io::Write;
+                        let _ = f.write_all(&frame.samples);
+                    }
                 }
+                return;
             }
-        },
-        |err| eprintln!("[audio] playback error: {}", err),
-        None,
-    );
-
-    if let Ok(stream) = stream {
-        let _ = stream.play();
-        //give the stream time to flush the frame
-        std::thread::sleep(std::time::Duration::from_millis(25));
-    }
+        };
+        let config: StreamConfig = match device.default_output_config() {
+            Ok(c) => c.into(),
+            Err(e) => { eprintln!("[audio] no output config: {}", e); return; }
+        };
+        let buf: Arc<Mutex<VecDeque<f32>>> = Arc::new(Mutex::new(VecDeque::new()));
+        let buf_fill = Arc::clone(&buf);
+        let stream = match device.build_output_stream(
+            &config,
+            move |data: &mut [f32], _| {
+                let mut g = buf_fill.lock().unwrap();
+                for s in data.iter_mut() {
+                    *s = g.pop_front().unwrap_or(0.0);
+                }
+            },
+            |err| eprintln!("[audio] playback error: {}", err),
+            None,
+        ) {
+            Ok(s) => s,
+            Err(e) => { eprintln!("[audio] stream error: {}", e); return; }
+        };
+        if stream.play().is_err() { return; }
+        while let Ok(frame) = rx.recv() {
+            let samples: Vec<f32> = frame.samples
+                .chunks_exact(4)
+                .filter_map(|b| b.try_into().ok().map(f32::from_le_bytes))
+                .collect();
+            if let Ok(mut g) = buf.lock() {
+                g.extend(samples);
+            }
+        }
+    });
+    tx
 }
