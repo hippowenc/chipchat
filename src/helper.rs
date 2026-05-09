@@ -100,7 +100,7 @@ pub async fn handle_user_input(
         }
         ConnectionState::Available => {
             match input {
-                "cmds" => println!("\ncommands: cmds | list | connect <index> | rename <peerId> <name> | call <index> | send <message> | quit"),
+                "cmds" => println!("\ncommands: cmds | list | chat <index> | rename <peerId> <name> | call <index> | quit"),
                 "list" => {
                     if peers.is_empty() {
                         println!("(no peers discovered yet)");
@@ -123,8 +123,8 @@ pub async fn handle_user_input(
                     fs::write("src/user/names.txt", contents)?;
                     return Ok(true);
                 }
-                cmd if cmd.starts_with("connect ") => {
-                    let arg = cmd["connect ".len()..].trim();
+                cmd if cmd.starts_with("chat ") => {
+                    let arg = cmd["chat ".len()..].trim();
                     match arg.parse::<usize>() {
                         Ok(idx) => {
                             if let Some((peer_id, _)) = peers.get(idx) {
@@ -140,7 +140,7 @@ pub async fn handle_user_input(
                                 println!("invalid index");
                             }
                         }
-                        Err(_) => println!("usage: connect <number>"),
+                        Err(_) => println!("usage: chat <number>"),
                     }
                 }
                 cmd if cmd.starts_with("rename ") => {
@@ -193,7 +193,7 @@ pub async fn handle_swarm_event(
 
         SwarmEvent::ConnectionEstablished { peer_id, .. } if peer_id == server_peer_id => {
             async_println("connected to rendezvous server").await?;
-            println!("\ncommands: cmds | list | connect <index> | rename <peerId> <name> | call <index> | hangup | send <message> | quit");
+            println!("\ncommands: cmds | list | chat <index> | rename <peerId> <name> | call <index> | quit");
             *connection_state = ConnectionState::Available;
             print_prompt().await?;
             swarm.behaviour_mut().rendezvous.register(
