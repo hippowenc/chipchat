@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::mpsc;
 use crate::constants::{
     AUDIO_PROTOCOL,
+    AUDIO_SAMPLE_RATE,
     AUDIO_FRAME_SIZE,
     AUDIO_JITTER_BUFFER_MAX,
     AUDIO_FALLBACK_INPUT,
@@ -250,6 +251,30 @@ pub async fn handle_inbound_call(
     let _ = state_tx.send(StateEvent::CallEnded(peer_id)).await;
 }
 
+fn preferred_input_config(device: &cpal::Device) -> StreamConfig {
+    device.supported_input_configs()
+        .ok()
+        .and_then(|mut it| it.find(|r| r.min_sample_rate() <= AUDIO_SAMPLE_RATE && r.max_sample_rate() >= AUDIO_SAMPLE_RATE))
+        .map(|r| StreamConfig::from(r.with_sample_rate(AUDIO_SAMPLE_RATE)))
+        .unwrap_or_else(|| device.default_input_config().map(StreamConfig::from).unwrap_or(StreamConfig {
+            channels: 1,
+            sample_rate: AUDIO_SAMPLE_RATE,
+            buffer_size: cpal::BufferSize::Default,
+        }))
+}
+
+fn preferred_output_config(device: &cpal::Device) -> StreamConfig {
+    device.supported_output_configs()
+        .ok()
+        .and_then(|mut it| it.find(|r| r.min_sample_rate() <= AUDIO_SAMPLE_RATE && r.max_sample_rate() >= AUDIO_SAMPLE_RATE))
+        .map(|r| StreamConfig::from(r.with_sample_rate(AUDIO_SAMPLE_RATE)))
+        .unwrap_or_else(|| device.default_output_config().map(StreamConfig::from).unwrap_or(StreamConfig {
+            channels: 1,
+            sample_rate: AUDIO_SAMPLE_RATE,
+            buffer_size: cpal::BufferSize::Default,
+        }))
+}
+
 //captures audio from the default input device and sends frames
 //into the provided channel. falls back gracefully if no device exists.
 async fn capture_audio(
@@ -265,9 +290,8 @@ async fn capture_audio(
         }
     };
 
-    let config = device.default_input_config()
-        .map_err(|e| format!("no input config: {}", e))?;
-    let config: StreamConfig = config.into();
+    let config = preferred_input_config(&device);
+    let channels = config.channels;
 
     let (err_tx, mut err_rx) = mpsc::channel::<String>(1);
 
@@ -280,7 +304,14 @@ async fn capture_audio(
         &config,
         move |data: &[f32], _| {
             if let Ok(tx) = sample_tx_clone.lock() {
-                let _ = tx.try_send(data.to_vec());
+                let mono: Vec<f32> = if channels == 1 {
+                    data.to_vec()
+                } else {
+                    data.chunks_exact(channels as usize)
+                        .map(|ch| ch.iter().sum::<f32>() / channels as f32)
+                        .collect()
+                };
+                let _ = tx.try_send(mono);
             }
         },
         move |err| {
@@ -357,18 +388,19 @@ fn start_playback() -> std::sync::mpsc::SyncSender<AudioFrame> {
                 return;
             }
         };
-        let config: StreamConfig = match device.default_output_config() {
-            Ok(c) => c.into(),
-            Err(e) => { eprintln!("[audio] no output config: {}", e); return; }
-        };
+        let config = preferred_output_config(&device);
+        let channels = config.channels;
         let buf: Arc<Mutex<VecDeque<f32>>> = Arc::new(Mutex::new(VecDeque::new()));
         let buf_fill = Arc::clone(&buf);
         let stream = match device.build_output_stream(
             &config,
             move |data: &mut [f32], _| {
                 let mut g = buf_fill.lock().unwrap();
-                for s in data.iter_mut() {
-                    *s = g.pop_front().unwrap_or(0.0);
+                for frame in data.chunks_mut(channels as usize) {
+                    let sample = g.pop_front().unwrap_or(0.0);
+                    for s in frame.iter_mut() {
+                        *s = sample;
+                    }
                 }
             },
             |err| eprintln!("[audio] playback error: {}", err),
