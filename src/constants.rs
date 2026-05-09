@@ -4,7 +4,7 @@ pub const VM_IP: &str = "35.223.40.184";
 
 pub const VM_LISTENING_PORT: &str = "3478";
 // paste the PeerId printed by the stun server on first run
-pub const VM_PEER_ID: &str = "12D3KooWFoXrVcr8FrPts7uvicArs8k2F7qRwTsa141oxsmEn7cv";
+pub const VM_PEER_ID: &str = "12D3KooWNU5viLwsDbH5SWfUbL37RRexWF6rrejs1sRLKkwaNUbY";
 
 
 // network behaviour tuning
