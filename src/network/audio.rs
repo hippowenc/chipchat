@@ -14,7 +14,7 @@ use crate::constants::{
     AUDIO_FALLBACK_INPUT,
     AUDIO_FALLBACK_OUTPUT,
 };
-use crate::helper::{async_println, StateEvent};
+use crate::helper::{async_println, print_prompt, StateEvent};
 
 //a single audio frame sent over the network
 #[derive(Debug, Clone)]
@@ -163,6 +163,7 @@ pub async fn start_call(
             }
         }
 
+        let _ = async_println(format!("[audio] call with {} ended", peer_id)).await;
         let _ = state_tx.send(StateEvent::CallEnded(peer_id)).await;
     });
 
@@ -257,6 +258,7 @@ pub async fn handle_inbound_call(
     }
 
     let _ = async_println(format!("[audio] call with {} ended", peer_id)).await;
+    let _ = print_prompt().await;
     let _ = state_tx.send(StateEvent::CallEnded(peer_id)).await;
 }
 

@@ -80,7 +80,7 @@ pub async fn handle_user_input(
                     let prev = std::mem::replace(connection_state, ConnectionState::Available);
                     match prev {
                         ConnectionState::Calling(call) => match call.hangup().await {
-                            Ok(_) => async_println("call ended".to_string()).await?,
+                            Ok(_) => async_println("ending call...".to_string()).await?,
                             Err(e) => async_println(format!("hangup error: {}", e)).await?,
                         },
                         ConnectionState::Chatting(chat) => match chat.hangup().await {
@@ -95,14 +95,14 @@ pub async fn handle_user_input(
                         chat.send_message(input.to_string()).await?;
                     }
                     else{
-                        async_println("not a valid command, type 'hangup' to hangup".to_string()).await?;
+                        async_println("chat not started".to_string()).await?;
                     }
                 }
             }
         }
         ConnectionState::Available => {
             match input {
-                "cmds" => async_println("\ncommands: cmds | list | chat <index> | rename <peerId> <name> | call <index> | quit".to_string()).await?,
+                "cmds" => async_println("commands: cmds | list | chat <index> | rename <peerId> <name> | call <index> | quit".to_string()).await?,
                 "list" => {
                     if peers.is_empty() {
                         async_println("(no peers discovered yet)".to_string()).await?;
@@ -213,6 +213,7 @@ pub async fn handle_swarm_event(
 
         SwarmEvent::ConnectionEstablished { peer_id, .. } => {
             async_println(format!("you are now connected to {}", peer_id)).await?;
+            print_prompt().await?;
         }
 
         SwarmEvent::ConnectionClosed { .. } => {}

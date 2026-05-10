@@ -4,7 +4,7 @@ use futures::io::{AsyncReadExt, AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::mpsc;
 
 use crate::constants::CHAT_PROTOCOL;
-use crate::helper::{async_println, StateEvent};
+use crate::helper::{async_println, print_prompt, StateEvent};
 
 #[derive(Debug)]
 pub struct ChatSession {
@@ -81,6 +81,7 @@ pub async fn handle_inbound_chat(
     state_tx: mpsc::Sender<StateEvent>,
 ) {
     let _ = async_println(format!("[chat] incoming chat session from {}", peer_id)).await;
+    let _ = print_prompt().await;
 
     let (reader, mut writer) = stream.split();
 
@@ -106,13 +107,17 @@ pub async fn handle_inbound_chat(
         match buf_reader.read_line(&mut line).await {
             Ok(0) => {
                 let _ = async_println(format!("[chat] session with {} ended", peer_id)).await;
+                let _ = print_prompt().await;
                 break;
             }
             Ok(_) => {
                 let _ = async_println(format!("[{}] {}", peer_id, line.trim_end())).await;
+                let _ = print_prompt().await;
+
             }
             Err(e) => {
                 let _ = async_println(format!("[chat] read error from {}: {}", peer_id, e)).await;
+                let _ = print_prompt().await;
                 break;
             }
         }
