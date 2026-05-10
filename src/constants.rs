@@ -4,7 +4,7 @@ pub const VM_IP: &str = "35.223.40.184";
 
 pub const VM_LISTENING_PORT: &str = "3478";
 // paste the PeerId printed by the stun server on first run
-pub const VM_PEER_ID: &str = "12D3KooWFoXrVcr8FrPts7uvicArs8k2F7qRwTsa141oxsmEn7cv";
+pub const VM_PEER_ID: &str = "12D3KooWNU5viLwsDbH5SWfUbL37RRexWF6rrejs1sRLKkwaNUbY";
 
 
 // network behaviour tuning
@@ -22,6 +22,7 @@ pub const GOSSIP_MESH_D_OUT: usize = 1;
 // audio streaming constants
 pub const AUDIO_PROTOCOL: &str = "/chat/audio/1.0.0";
 pub const CHAT_PROTOCOL: &str = "/chat/text/1.0.0";
+pub const AUDIO_SAMPLE_RATE: u32 = 48000;
 pub const AUDIO_FRAME_SIZE: usize = 320;
 pub const AUDIO_JITTER_BUFFER_MAX: u64 = 50;
 pub const AUDIO_FALLBACK_INPUT: &str = "audio_input.raw";
