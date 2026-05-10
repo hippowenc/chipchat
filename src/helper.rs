@@ -50,11 +50,10 @@ pub async fn print_prompt() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-pub async fn async_println(msg: &str) -> Result<(), Box<dyn Error>> {
+pub async fn async_println(msg: String) -> Result<(), Box<dyn Error>> {
     let mut stdout = tokio::io::stdout();
     stdout.write_all(b"\r\x1b[2K").await?;
-    stdout.write_all(msg.as_bytes()).await?;
-    stdout.write_all(b"\n> ").await?;
+    stdout.write_all((msg + "\n").as_bytes()).await?;
     stdout.flush().await?;
     Ok(())
 }
@@ -76,17 +75,17 @@ pub async fn handle_user_input(
     match connection_state {
         ConnectionState::Calling(_) | ConnectionState::Chatting(_) => {
             match input {
-                "cmds" => println!("\ncommands: hangup"),
+                "cmds" => async_println("\ncommands: hangup".to_string()).await?,
                 "hangup" => {
                     let prev = std::mem::replace(connection_state, ConnectionState::Available);
                     match prev {
                         ConnectionState::Calling(call) => match call.hangup().await {
-                            Ok(_) => println!("call ended"),
-                            Err(e) => println!("hangup error: {}", e),
+                            Ok(_) => async_println("ending call...".to_string()).await?,
+                            Err(e) => async_println(format!("hangup error: {}", e)).await?,
                         },
                         ConnectionState::Chatting(chat) => match chat.hangup().await {
-                            Ok(_) => println!("chat session ended"),
-                            Err(e) => println!("chat session error: {}", e),
+                            Ok(_) => async_println("chat session ended".to_string()).await?,
+                            Err(e) => async_println(format!("chat session error: {}", e)).await?,
                         },
                         _ => unreachable!(),
                     }
@@ -95,15 +94,18 @@ pub async fn handle_user_input(
                     if let ConnectionState::Chatting(chat) = connection_state {
                         chat.send_message(input.to_string()).await?;
                     }
+                    else{
+                        async_println("chat not started".to_string()).await?;
+                    }
                 }
             }
         }
         ConnectionState::Available => {
             match input {
-                "cmds" => println!("\ncommands: cmds | list | connect <index> | rename <peerId> <name> | call <index> | send <message> | quit"),
+                "cmds" => async_println("commands: cmds | list | chat <index> | rename <peerId> <name> | call <index> | quit".to_string()).await?,
                 "list" => {
                     if peers.is_empty() {
-                        println!("(no peers discovered yet)");
+                        async_println("(no peers discovered yet)".to_string()).await?;
                     } else {
                         for (i, (peer_id, addr)) in peers.iter().enumerate() {
                             let name = if let Some(n) = nicknames.get(peer_id) {
@@ -111,7 +113,7 @@ pub async fn handle_user_input(
                             } else {
                                 peer_id.to_string()
                             };
-                            println!("  [{}] {} at {}", i, name, addr);
+                            async_println(format!("  [{}] {} at {}", i, name, addr)).await?;
                         }
                     }
                 }
@@ -123,8 +125,8 @@ pub async fn handle_user_input(
                     fs::write("src/user/names.txt", contents)?;
                     return Ok(true);
                 }
-                cmd if cmd.starts_with("connect ") => {
-                    let arg = cmd["connect ".len()..].trim();
+                cmd if cmd.starts_with("chat ") => {
+                    let arg = cmd["chat ".len()..].trim();
                     match arg.parse::<usize>() {
                         Ok(idx) => {
                             if let Some((peer_id, _)) = peers.get(idx) {
@@ -133,14 +135,14 @@ pub async fn handle_user_input(
                                     Ok(chat) => {
                                         *connection_state = ConnectionState::Chatting(chat);
                                     }
-                                    Err(e) => println!("chat failed {}", e),
+                                    Err(e) => async_println(format!("chat failed {}", e)).await?,
                                 }
-                                println!("connecting to {}...", peer_id);
+                                async_println(format!("connecting to {}...", peer_id)).await?;
                             } else {
-                                println!("invalid index");
+                                async_println("invalid index".to_string()).await?;
                             }
                         }
-                        Err(_) => println!("usage: connect <number>"),
+                        Err(_) => async_println("usage: chat <number>".to_string()).await?,
                     }
                 }
                 cmd if cmd.starts_with("rename ") => {
@@ -159,18 +161,18 @@ pub async fn handle_user_input(
                                 match audio::start_call(*peer_id, control, state_tx.clone()).await {
                                     Ok(call) => {
                                         *connection_state = ConnectionState::Calling(call);
-                                        println!("call started with {}", peer_id);
+                                        async_println(format!("call started with {}", peer_id)).await?;
                                     }
-                                    Err(e) => println!("call failed: {}", e),
+                                    Err(e) => async_println(format!("call failed: {}", e)).await?,
                                 }
                             } else {
-                                println!("invalid index");
+                                async_println("invalid index".to_string()).await?;
                             }
                         }
-                        Err(_) => println!("usage: call <number>"),
+                        Err(_) => async_println("usage: call <number>".to_string()).await?,
                     }
                 }
-                _ => println!("unknown command"),
+                _ => async_println("unknown command".to_string()).await?,
             }
         }
         ConnectionState::Disconnected => {}
@@ -192,8 +194,8 @@ pub async fn handle_swarm_event(
         }
 
         SwarmEvent::ConnectionEstablished { peer_id, .. } if peer_id == server_peer_id => {
-            async_println("connected to rendezvous server").await?;
-            println!("\ncommands: cmds | list | connect <index> | rename <peerId> <name> | call <index> | hangup | send <message> | quit");
+            async_println("connected to rendezvous server".to_string()).await?;
+            async_println("\ncommands: cmds | list | chat <index> | rename <peerId> <name> | call <index> | quit".to_string()).await?;
             *connection_state = ConnectionState::Available;
             print_prompt().await?;
             swarm.behaviour_mut().rendezvous.register(
@@ -210,7 +212,8 @@ pub async fn handle_swarm_event(
         }
 
         SwarmEvent::ConnectionEstablished { peer_id, .. } => {
-            println!("you are now connected to {}", peer_id);
+            async_println(format!("you are now connected to {}", peer_id)).await?;
+            print_prompt().await?;
         }
 
         SwarmEvent::ConnectionClosed { .. } => {}
@@ -218,8 +221,9 @@ pub async fn handle_swarm_event(
         SwarmEvent::Behaviour(ClientBehaviourEvent::Rendezvous(
             rendezvous::client::Event::Registered { .. },
         )) => {
-            async_println("registered with rendezvous server").await?;
+            async_println("registered with rendezvous server".to_string()).await?;
             *registered = true;
+            print_prompt().await?;
         }
 
         SwarmEvent::Behaviour(ClientBehaviourEvent::Rendezvous(
@@ -240,7 +244,7 @@ pub async fn handle_swarm_event(
 
                     if !connected.contains(&pid) {
                         if let Err(e) = swarm.dial(addr.clone()) {
-                            async_println(&format!("(failed to auto-dial {}: {})", pid, e))
+                            async_println(format!("(failed to auto-dial {}: {})", pid, e))
                                 .await?;
                         }
                     }
@@ -263,17 +267,17 @@ async fn handle_inbound(data: &[u8]) {
     match parse_inbound(data) {
         Ok(msg) => match msg.verify() {
             Ok(true) => {
-                let _ = async_println(&format!("{}: {}", msg.addr, msg.payload)).await;
+                let _ = async_println(format!("{}: {}", msg.addr, msg.payload).to_string()).await;
             }
             Ok(false) => {
-                let _ = async_println("[warn] dropped message — signature mismatch").await;
+                let _ = async_println("[warn] dropped message — signature mismatch".to_string()).await;
             }
             Err(e) => {
-                let _ = async_println(&format!("[warn] verification error: {}", e)).await;
+                let _ = async_println(format!("[warn] verification error: {}", e).to_string()).await;
             }
         },
         Err(e) => {
-            let _ = async_println(&format!("[warn] malformed message: {}", e)).await;
+            let _ = async_println(format!("[warn] malformed message: {}", e)).await;
         }
     }
 }
