@@ -126,7 +126,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
             tokio::spawn(chat::handle_inbound_chat(stream, peer_id, tx));
         }
     });
-    println!("connecting to rendezvous server...");
+    async_println("connecting to rendezvous server...".to_string()).await?;
 
 
     let mut stdin = BufReader::new(tokio::io::stdin()).lines();
@@ -179,7 +179,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
             }
 
             _ = tokio::signal::ctrl_c() => {
-                async_println("shutting down").await?;
+                async_println("shutting down".to_string()).await?;
                 break;
             }
         }

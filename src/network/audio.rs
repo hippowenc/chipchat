@@ -14,7 +14,7 @@ use crate::constants::{
     AUDIO_FALLBACK_INPUT,
     AUDIO_FALLBACK_OUTPUT,
 };
-use crate::helper::StateEvent;
+use crate::helper::{async_println, StateEvent};
 
 //a single audio frame sent over the network
 #[derive(Debug, Clone)]
@@ -97,9 +97,9 @@ pub async fn start_call(
 
     let frame_tx_clone = frame_tx.clone();
     tokio::spawn(async move {
-        match capture_audio(frame_tx_clone).await {
-            Ok(_) => {}
-            Err(e) => eprintln!("[audio] capture error: {}", e),
+        let err_msg = capture_audio(frame_tx_clone).await.err().map(|e| format!("[audio] capture error: {}", e));
+        if let Some(msg) = err_msg {
+            let _ = async_println(msg).await;
         }
     });
 
@@ -139,7 +139,7 @@ pub async fn start_call(
             frame_buf[..12].copy_from_slice(&header);
             if reader.read_exact(&mut frame_buf[12..]).await.is_err() { break; }
 
-            match AudioFrame::from_bytes(&frame_buf) {
+            let bad_frame_msg = match AudioFrame::from_bytes(&frame_buf) {
                 Ok(frame) => {
                     jitter_buf.insert(frame.seq, frame);
 
@@ -154,8 +154,12 @@ pub async fn start_call(
                             jitter_buf.remove(&oldest);
                         }
                     }
+                    None
                 }
-                Err(e) => eprintln!("[audio] bad frame: {}", e),
+                Err(e) => Some(format!("[audio] bad frame: {}", e)),
+            };
+            if let Some(msg) = bad_frame_msg {
+                let _ = async_println(msg).await;
             }
         }
 
@@ -176,7 +180,7 @@ pub async fn handle_inbound_call(
     peer_id: PeerId,
     state_tx: mpsc::Sender<StateEvent>,
 ) {
-    println!("[audio] incoming call from {}", peer_id);
+    let _ = async_println(format!("[audio] incoming call from {}", peer_id)).await;
     let (mut reader, mut writer) = stream.split();
 
     //BTreeMap jitter buffer for inbound frames
@@ -189,8 +193,9 @@ pub async fn handle_inbound_call(
     //capture our own mic and send back
     let (frame_tx, mut frame_rx) = mpsc::channel::<AudioFrame>(64);
     tokio::spawn(async move {
-        if let Err(e) = capture_audio(frame_tx).await {
-            eprintln!("[audio] capture error: {}", e);
+        let err_msg = capture_audio(frame_tx).await.err().map(|e| format!("[audio] capture error: {}", e));
+        if let Some(msg) = err_msg {
+            let _ = async_println(msg).await;
         }
     });
 
@@ -235,19 +240,23 @@ pub async fn handle_inbound_call(
         frame_buf[..12].copy_from_slice(&header);
         if reader.read_exact(&mut frame_buf[12..]).await.is_err() { break; }
 
-        match AudioFrame::from_bytes(&frame_buf) {
+        let bad_frame_msg = match AudioFrame::from_bytes(&frame_buf) {
             Ok(frame) => {
                 jitter_buf.insert(frame.seq, frame);
                 while let Some(frame) = jitter_buf.remove(&next_seq) {
                     let _ = playback_tx.try_send(frame);
                     next_seq += 1;
                 }
+                None
             }
-            Err(e) => eprintln!("[audio] bad frame: {}", e),
+            Err(e) => Some(format!("[audio] bad frame: {}", e)),
+        };
+        if let Some(msg) = bad_frame_msg {
+            let _ = async_println(msg).await;
         }
     }
 
-    println!("[audio] call with {} ended", peer_id);
+    let _ = async_println(format!("[audio] call with {} ended", peer_id)).await;
     let _ = state_tx.send(StateEvent::CallEnded(peer_id)).await;
 }
 
@@ -285,7 +294,7 @@ async fn capture_audio(
     let device = match host.default_input_device() {
         Some(d) => d,
         None => {
-            eprintln!("[audio] no input device found, using file fallback");
+            let _ = async_println("[audio] no input device found, using file fallback".to_string()).await;
             return capture_from_file(frame_tx).await;
         }
     };
