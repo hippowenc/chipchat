@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::error::Error;
 use std::fs;
 
-use libp2p::{gossipsub, rendezvous, swarm::SwarmEvent, Multiaddr, PeerId};
+use libp2p::{gossipsub, identify, rendezvous, swarm::SwarmEvent, Multiaddr, PeerId};
 use tokio::io::AsyncWriteExt;
 use tokio::sync::mpsc;
 use crate::constants::*;
@@ -190,7 +190,15 @@ pub async fn handle_swarm_event(
 ) -> Result<(), Box<dyn Error>> {
     match event {
         SwarmEvent::NewListenAddr { address, .. } => {
-            swarm.add_external_address(address);
+            //just log it
+            async_println(format!("[net] listening on {}", address)).await?;
+        }
+
+        SwarmEvent::Behaviour(ClientBehaviourEvent::Identify(
+            identify::Event::Received { info, .. }
+        )) => {
+            //this is what the rendezvous server sees as our address
+            swarm.add_external_address(info.observed_addr.clone());
         }
 
         SwarmEvent::ConnectionEstablished { peer_id, .. } if peer_id == server_peer_id => {
