@@ -199,6 +199,19 @@ pub async fn handle_swarm_event(
         )) => {
             //this is what the rendezvous server sees as our address
             swarm.add_external_address(info.observed_addr.clone());
+            if !*registered {
+                swarm.behaviour_mut().rendezvous.register(
+                    rendezvous::Namespace::from_static(CHAT_NAMESPACE),
+                    server_peer_id,
+                    None,
+                )?;
+                swarm.behaviour_mut().rendezvous.discover(
+                    Some(rendezvous::Namespace::from_static(CHAT_NAMESPACE)),
+                    None,
+                    None,
+                    server_peer_id,
+                );
+            }
         }
 
         SwarmEvent::ConnectionEstablished { peer_id, .. } if peer_id == server_peer_id => {
@@ -206,17 +219,6 @@ pub async fn handle_swarm_event(
             async_println("\ncommands: cmds | list | chat <index> | rename <peerId> <name> | call <index> | quit".to_string()).await?;
             *connection_state = ConnectionState::Available;
             print_prompt().await?;
-            swarm.behaviour_mut().rendezvous.register(
-                rendezvous::Namespace::from_static(CHAT_NAMESPACE),
-                server_peer_id,
-                None,
-            )?;
-            swarm.behaviour_mut().rendezvous.discover(
-                Some(rendezvous::Namespace::from_static(CHAT_NAMESPACE)),
-                None,
-                None,
-                server_peer_id,
-            );
         }
 
         SwarmEvent::ConnectionEstablished { peer_id, .. } => {
