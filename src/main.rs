@@ -42,7 +42,6 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
     //this is where our application state is stored
     let mut peers: Vec<(PeerId, Multiaddr)> = Vec::new();
-    let mut direct_peers: std::collections::HashSet<PeerId> = std::collections::HashSet::new();
     let mut registered = false;
     let mut nicknames: HashMap<PeerId, String> = load_nicknames();
     let mut connection_state = ConnectionState::Disconnected;
@@ -136,6 +135,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
             tokio::spawn(chat::handle_inbound_chat(stream, peer_id, tx));
         }
     });
+    helper::init_log_file();
     async_println("connecting to rendezvous server...".to_string()).await?;
 
 
@@ -148,7 +148,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
             maybe_line = stdin.next_line() => {
                 match maybe_line? {
                     Some(line) => {
-                        if handle_user_input(line.trim(), &mut swarm, &peers, &mut nicknames, &mut connection_state, &state_tx, &mut direct_peers).await? {
+                        if handle_user_input(line.trim(), &mut swarm, &peers, &mut nicknames, &mut connection_state, &state_tx).await? {
                             break;
                         }
                         print_prompt().await?;
@@ -165,7 +165,6 @@ async fn main() -> Result<(), Box<dyn Error>> {
                     &mut peers,
                     &mut registered,
                     &mut connection_state,
-                    &mut direct_peers,
                 ).await?;
             }
 

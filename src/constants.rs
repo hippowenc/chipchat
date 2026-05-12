@@ -13,6 +13,7 @@ pub const LISTEN_ADDR_TCP: &str = "/ip4/0.0.0.0/tcp/0";
 pub const CHAT_NAMESPACE: &str = "chat";
 pub const DISCOVERY_INTERVAL_SECS: u64 = 30;
 pub const IDLE_TIMEOUT_SECS: u64 = 300;
+pub const STREAM_OPEN_TIMEOUT: u64 = 5;
 pub const GOSSIP_TOPIC: &str = "chat";
 
 pub const GOSSIP_MESH_D: usize = 2;

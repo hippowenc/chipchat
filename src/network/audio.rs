@@ -6,14 +6,7 @@ use libp2p_stream::Control;
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use tokio::sync::mpsc;
-use crate::constants::{
-    AUDIO_PROTOCOL,
-    AUDIO_SAMPLE_RATE,
-    AUDIO_FRAME_SIZE,
-    AUDIO_JITTER_BUFFER_MAX,
-    AUDIO_FALLBACK_INPUT,
-    AUDIO_FALLBACK_OUTPUT,
-};
+use crate::constants::{AUDIO_PROTOCOL, AUDIO_SAMPLE_RATE, AUDIO_FRAME_SIZE, AUDIO_JITTER_BUFFER_MAX, AUDIO_FALLBACK_INPUT, AUDIO_FALLBACK_OUTPUT, STREAM_OPEN_TIMEOUT};
 use crate::helper::{async_println, print_prompt, StateEvent};
 
 //a single audio frame sent over the network
@@ -84,7 +77,7 @@ pub async fn start_call(
     //open a direct stream to the peer using our audio protocol
     // in chat::start_chat and audio::start_call
     let stream = tokio::time::timeout(
-        std::time::Duration::from_secs(10),
+        std::time::Duration::from_secs(STREAM_OPEN_TIMEOUT),
         control.open_stream(peer_id, StreamProtocol::new(AUDIO_PROTOCOL))
     )
         .await

@@ -45,7 +45,11 @@ async fn main() -> Result<(), Box<dyn Error>> {
             rendezvous: rendezvous::server::Behaviour::new(
                 rendezvous::server::Config::default()
             ),
-            relay: relay::Behaviour::new(kp.public().to_peer_id(), relay::Config::default()),
+            relay: relay::Behaviour::new(kp.public().to_peer_id(), relay::Config {
+                max_circuit_duration: Duration::from_secs(3600),
+                max_circuit_bytes: 2 * 1024 * 1024 * 1024,
+                ..relay::Config::default()
+            }),
         })?
         .with_swarm_config(|cfg| {
             cfg.with_idle_connection_timeout(Duration::from_secs(IDLE_TIMEOUT_SECS))
@@ -53,6 +57,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .build();
 
     let port: u16 = VM_LISTENING_PORT.parse()?;
+    swarm.add_external_address(format!("/ip4/{}/udp/{}/quic-v1", finalproject_lib::constants::VM_IP, port).parse()?);
+    swarm.add_external_address(format!("/ip4/{}/tcp/{}", finalproject_lib::constants::VM_IP, port).parse()?);
     swarm.listen_on(format!("/ip4/0.0.0.0/udp/{}/quic-v1", port).parse()?)?;
     swarm.listen_on(format!("/ip4/0.0.0.0/tcp/{}", port).parse()?)?;
 
