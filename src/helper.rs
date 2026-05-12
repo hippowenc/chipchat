@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::error::Error;
 use std::fs;
 
-use libp2p::{gossipsub, identify, rendezvous, dcutr, swarm::SwarmEvent, Multiaddr, PeerId};
+use libp2p::{gossipsub, identify, relay, rendezvous, dcutr, swarm::SwarmEvent, Multiaddr, PeerId};
 use tokio::io::AsyncWriteExt;
 use tokio::sync::mpsc;
 use crate::constants::*;
@@ -11,7 +11,6 @@ use crate::network::chat::{ChatSession};
 use crate::network::behaviour::{ClientBehaviour, ClientBehaviourEvent};
 use crate::network::chat;
 use crate::network::gossip::{parse_inbound};
-use crate::user::user::User;
 
 
 pub enum ConnectionState {
@@ -65,7 +64,6 @@ pub async fn handle_user_input(
     nicknames: &mut HashMap<PeerId, String>,
     connection_state: &mut ConnectionState,
     state_tx: &mpsc::Sender<StateEvent>,
-    direct_peers: &mut std::collections::HashSet<PeerId>,
 ) -> Result<bool, Box<dyn Error>> {
     if input.is_empty() {
         return Ok(false);
@@ -131,21 +129,14 @@ pub async fn handle_user_input(
                     match arg.parse::<usize>() {
                         Ok(idx) => {
                             if let Some((peer_id, _)) = peers.get(idx) {
-                                if !direct_peers.contains(peer_id) {
-                                    async_println(format!(
-                                        "no direct connection to {} yet: hole-punching in progress, try again in a few seconds",
-                                        peer_id
-                                    )).await?;
-                                    return Ok(false);
-                                }
                                 let control = swarm.behaviour().stream.new_control();
+                                async_println(format!("connecting to {}...", peer_id)).await?;
                                 match chat::start_chat(*peer_id, control, state_tx.clone()).await {
                                     Ok(chat) => {
                                         *connection_state = ConnectionState::Chatting(chat);
                                     }
                                     Err(e) => async_println(format!("chat failed {}", e)).await?,
                                 }
-                                async_println(format!("connecting to {}...", peer_id)).await?;
                             } else {
                                 async_println("invalid index".to_string()).await?;
                             }
@@ -165,14 +156,8 @@ pub async fn handle_user_input(
                     match arg.parse::<usize>() {
                         Ok(idx) => {
                             if let Some((peer_id, _)) = peers.get(idx) {
-                                if !direct_peers.contains(peer_id) {
-                                    async_println(format!(
-                                        "no direct connection to {} yet: hole-punching in progress, try again in a few seconds",
-                                        peer_id
-                                    )).await?;
-                                    return Ok(false);
-                                }
                                 let control = swarm.behaviour().stream.new_control();
+                                async_println(format!("attempting to call {}...", peer_id)).await?;
                                 match audio::start_call(*peer_id, control, state_tx.clone()).await {
                                     Ok(call) => {
                                         *connection_state = ConnectionState::Calling(call);
@@ -202,7 +187,6 @@ pub async fn handle_swarm_event(
     peers: &mut Vec<(PeerId, Multiaddr)>,
     registered: &mut bool,
     connection_state: &mut ConnectionState,
-    direct_peers: &mut std::collections::HashSet<PeerId>,
 ) -> Result<(), Box<dyn Error>> {
     match event {
         SwarmEvent::NewListenAddr { address, .. } => {
@@ -243,7 +227,6 @@ pub async fn handle_swarm_event(
             } else {
                 if !is_relay {
                     async_println(format!("[net] direct connection established to {}", peer_id)).await?;
-                    direct_peers.insert(peer_id);
                 } else {
                     async_println(format!("[net] relay connection to {}", peer_id)).await?;
                 }
@@ -251,9 +234,7 @@ pub async fn handle_swarm_event(
             }
         }
 
-        SwarmEvent::ConnectionClosed { peer_id, .. } => {
-            direct_peers.remove(&peer_id);
-        }
+        
 
         SwarmEvent::Behaviour(ClientBehaviourEvent::Rendezvous(
             rendezvous::client::Event::Registered { .. },
@@ -287,6 +268,9 @@ pub async fn handle_swarm_event(
                 }
 
                 let addrs = reg.record.addresses();
+                async_println(format!(
+                    "[rendezvous] discovered {} with addrs: {:?}", pid, addrs
+                )).await?;
                 let best_addr = addrs.iter()
                     .find(|a| !a.to_string().contains("p2p-circuit"))
                     .or_else(|| addrs.first());
@@ -322,7 +306,6 @@ pub async fn handle_swarm_event(
                         "[dcutr] hole-punch succeeded with {}",
                         remote_peer_id
                     )).await?;
-                    direct_peers.insert(remote_peer_id);  // add this
                 }
                 Err(e) => {
                     async_println(format!(
@@ -331,6 +314,26 @@ pub async fn handle_swarm_event(
                     )).await?;
                 }
             }
+        }
+
+        SwarmEvent::OutgoingConnectionError { peer_id, error, .. } => {
+            async_println(format!(
+                "[net] dial failed to {:?}: {}",
+                peer_id, error
+            )).await?;
+        }
+
+        SwarmEvent::ConnectionClosed { peer_id, cause, .. } => {
+            async_println(format!(
+                "[net] connection closed to {}: {:?}",
+                peer_id, cause
+            )).await?;
+        }
+
+        SwarmEvent::Behaviour(ClientBehaviourEvent::RelayClient(
+            relay::client::Event::ReservationReqAccepted { relay_peer_id, .. }
+        )) => {
+            async_println(format!("[relay] reservation accepted via {}", relay_peer_id)).await?;
         }
 
         _ => {}

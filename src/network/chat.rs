@@ -3,7 +3,7 @@ use libp2p_stream::Control;
 use futures::io::{AsyncReadExt, AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::mpsc;
 
-use crate::constants::CHAT_PROTOCOL;
+use crate::constants::{CHAT_PROTOCOL, STREAM_OPEN_TIMEOUT};
 use crate::helper::{async_println, print_prompt, StateEvent};
 
 #[derive(Debug)]
@@ -32,7 +32,7 @@ pub async fn start_chat(
     let _ = async_println(format!("[chat] opening stream to {}...", peer_id)).await;
 
     let stream = tokio::time::timeout(
-        std::time::Duration::from_secs(10),
+        std::time::Duration::from_secs(STREAM_OPEN_TIMEOUT),
         control.open_stream(peer_id, StreamProtocol::new(CHAT_PROTOCOL))
     )
         .await
