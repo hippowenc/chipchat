@@ -44,12 +44,38 @@ The core of your project should, ideally, be written in Rust. Depending on the p
 # Submission
 
 ## Questions
-- What is your project?
-- What novel work did you do?
-- What did you learn?
-- What was challenging?
-- What AI tools did you use, and what did you use them for? What were their benefits and drawbacks?
-- What would you do differently next time?
+
+**What is your project?**
+
+We built a fully decentralized peer-to-peer communication application in Rust. It allows any two users on completely separate networks to discover each other, exchange cryptographically signed broadcast messages, start private one-on-one text chat sessions, and make live peer-to-peer voice calls. The only centralized component is a lightweight rendezvous/relay server we deployed on Google Cloud Platform; once two peers have found each other, all communication flows directly between them with no server in the middle.
+
+**What novel work did you do?**
+
+- NAT traversal pipeline: We composed libp2p's identify protocol, Direct Connection Upgrade through Relay, and circuit relay into a transparent two-phase NAT traversal system. The identify protocol tells each node its own external address; then attempts UDP hole-punching; if that fails, traffic falls back through the GCP relay.
+- Ethereum-based message authentication: Every gossipsub broadcast is signed with the sender's Ethereum private key (via the alloy crate) and verified on receipt. This is application-layer trust with no central authority (makes it to where you cannot spoof another user's identity due to not having their private key).
+- Custom audio framing protocol: We designed our own binary wire format for audio over libp2p-stream, including sequence numbers and a jitter buffer to handle out-of-order delivery and smooth playback without a media server.
+- Async REPL alongside a live event loop: The terminal interface runs inside the same `tokio::select!` loop as the network swarm and audio streams, keeping the UI responsive without a separate thread or blocking the event loop.
+
+**What did you learn?**
+
+- How NAT traversal actually works in practice: the identify protocol is the prerequisite for hole-punching because you need to know your external address before you can advertise it, and QUIC circuit relay is not supported. How gossipsub forms a mesh and why content-based message deduplication is necessary to prevent the same message from looping through the network indefinitely. The Tokio async model in depth, managing multiple concurrent event sources (keyboard, network swarm, audio capture, audio playback, hangup signals) without deadlocks or starvation using `mpsc` channels and `tokio::select!`.
+- Ethereum's signing and recovery model and how it can provide identity guarantees entirely outside of a blockchain context. How libp2p's layered `NetworkBehaviour` macro composes multiple independent protocols (identify, rendezvous, relay, dcutr, gossipsub, stream) into a single swarm driver.
+
+**What was challenging?**
+
+- NAT traversal timing: The rendezvous registration had to be deferred until after the identify protocol returned our external address. Registering too early meant we advertised a loopback address, so other peers could find us but never connect.
+- Circuit relay over TCP: Circuit relay in libp2p only works over TCP, not QUIC. We initially had only a QUIC transport and were confused why relay connections never formed. Adding an explicit TCP transport and listen address on both the client and server fixed it.
+- Audio call hanging on relay connections: Opening a libp2p-stream to a peer connected only through the relay caused the call to hang silently. We fixed this by gating `call` and `chat` commands on the `direct_peers` set. Streams are only opened once dcutr has confirmed a direct connection.
+- Audio sample rate negotiation: Different machines report different native sample rates. We had to query the device's supported config ranges and find one that matched our target rate, falling back to the device default, to avoid distorted playback.
+- Gossipsub mesh formation: With only two peers, the mesh parameters need careful tuning (`mesh_n`, `mesh_n_low`, `mesh_n_high`, `mesh_outbound_min`) to avoid both nodes refusing to form a mesh because neither has enough peers.
+
+**What AI tools did you use, and what did you use them for? What were their benefits and drawbacks?**
+
+We used a mix between Claude, ChatGPT and Co-Pilot for a range of tasks. Most of the time we used it for debugging and troubleshooting issues that we were running into. It was also good for drafting step-by-step plans that we could use as a group to know what needed to be implemented or fixed next. We also used these tools to do a lot of the busy work such as summarizing key project ideas or giving us ideas for what to talk about for our presentation. One downside is that AI in general likes to hallucinate and doesn't always give you the right information when needed.
+
+**What would you do differently next time?**
+
+Start NAT traversal testing between real separate networks much earlier. Most of our local testing worked fine, and the NAT issues only surfaced late because we were testing on the same machine or LAN. Use a structured logging library (like `tracing`) from day one instead of ad-hoc `println!` calls — debugging async race conditions with plain print statements is painful. Add an Opus codec for audio compression; streaming raw PCM at 48 kHz works but consumes far more bandwidth than necessary, and a codec would make calls viable over constrained connections. Design the peer list data structure as an event-driven map from the start rather than a `Vec` that gets cleared and rebuilt on every discovery cycle. Also in general just locking in a little earlier — some of our group members had other responsibilities, but starting and working on the project earlier would have saved a lot of time and stress.
 
 ## What to submit
 - Push your working code to the main branch of your team's GitHub Repository before the deadline
