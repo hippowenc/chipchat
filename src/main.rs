@@ -135,6 +135,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
             tokio::spawn(chat::handle_inbound_chat(stream, peer_id, tx));
         }
     });
+    helper::init_log_file();
     async_println("connecting to rendezvous server...".to_string()).await?;
 
 

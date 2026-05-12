@@ -68,7 +68,7 @@ pub async fn start_chat(
                     break;
                 }
                 Ok(_) => {
-                    let _ = async_println(format!("[{}] {}", peer_id, line.trim_end())).await;
+                    let _ = async_println(format!("{} [{}]", line.trim_end(), peer_id)).await;
                 }
                 Err(e) => {
                     let _ = async_println(format!("[chat] read error from {}: {}", peer_id, e)).await;

@@ -19,3 +19,4 @@ Cargo.lock
 /target
 src/user/*.key
 src/user/names.txt
+src/logs.txt

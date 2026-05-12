@@ -1,6 +1,26 @@
 use std::collections::HashMap;
 use std::error::Error;
 use std::fs;
+use std::io::Write;
+use std::sync::{Mutex, OnceLock};
+
+static LOG_FILE: OnceLock<Mutex<fs::File>> = OnceLock::new();
+
+pub fn init_log_file() {
+    let file = fs::OpenOptions::new()
+        .write(true).create(true).truncate(true)
+        .open("src/logs.txt")
+        .expect("failed to open src/logs.txt");
+    LOG_FILE.set(Mutex::new(file)).ok();
+}
+
+fn log_debug(msg: String) {
+    if let Some(lock) = LOG_FILE.get() {
+        if let Ok(mut f) = lock.lock() {
+            let _ = writeln!(f, "{}", msg);
+        }
+    }
+}
 
 use libp2p::{gossipsub, identify, relay, rendezvous, dcutr, swarm::SwarmEvent, Multiaddr, PeerId};
 use tokio::io::AsyncWriteExt;
@@ -190,8 +210,7 @@ pub async fn handle_swarm_event(
 ) -> Result<(), Box<dyn Error>> {
     match event {
         SwarmEvent::NewListenAddr { address, .. } => {
-            //just log it
-            async_println(format!("[net] listening on {}", address)).await?;
+            log_debug(format!("[net] listening on {}", address));
         }
 
         SwarmEvent::Behaviour(ClientBehaviourEvent::Identify(
@@ -239,20 +258,21 @@ pub async fn handle_swarm_event(
         SwarmEvent::Behaviour(ClientBehaviourEvent::Rendezvous(
             rendezvous::client::Event::Registered { .. },
         )) => {
-            async_println("registered with rendezvous server".to_string()).await?;
             if !*registered {
                 *registered = true;
+                async_println("registered with rendezvous server".to_string()).await?;
                 let relay_addr = format!(
                     "/ip4/{}/udp/{}/quic-v1/p2p/{}/p2p-circuit",
                     VM_IP, VM_LISTENING_PORT, VM_PEER_ID
                 );
                 if let Ok(addr) = relay_addr.parse() {
                     match swarm.listen_on(addr) {
-                        Ok(id) => async_println(format!("[relay] reservation requested (listener {:?})", id)).await?,
+                        Ok(id) => log_debug(format!("[relay] reservation requested (listener {:?})", id)),
                         Err(e) => async_println(format!("[relay] listen_on failed: {}", e)).await?,
                     }
-                    async_println("listening for inbound connections via relay".to_string()).await?;
                 }
+            } else {
+                log_debug("rendezvous re-registration complete".to_string());
             }
             print_prompt().await?;
         }
@@ -272,9 +292,7 @@ pub async fn handle_swarm_event(
                 }
 
                 let addrs = reg.record.addresses();
-                async_println(format!(
-                    "[rendezvous] discovered {} with addrs: {:?}", pid, addrs
-                )).await?;
+                log_debug(format!("[rendezvous] discovered {} with addrs: {:?}", pid, addrs));
                 let best_addr = addrs.iter()
                     .find(|a| !a.to_string().contains("p2p-circuit"))
                     .or_else(|| addrs.first());
@@ -312,38 +330,33 @@ pub async fn handle_swarm_event(
                     )).await?;
                 }
                 Err(e) => {
+                    log_debug(format!("[dcutr] hole-punch failed with {}: {}", remote_peer_id, e));
                     async_println(format!(
-                        "[dcutr] hole-punch FAILED with {}: {} - relay connection still active",
-                        remote_peer_id, e
+                        "[net] direct connection unavailable with {} — using relay",
+                        remote_peer_id
                     )).await?;
                 }
             }
         }
 
         SwarmEvent::OutgoingConnectionError { peer_id, error, .. } => {
-            async_println(format!(
-                "[net] dial failed to {:?}: {}",
-                peer_id, error
-            )).await?;
+            log_debug(format!("[net] dial failed to {:?}: {}", peer_id, error));
         }
 
         SwarmEvent::ConnectionClosed { peer_id, cause, .. } => {
-            async_println(format!(
-                "[net] connection closed to {}: {:?}",
-                peer_id, cause
-            )).await?;
+            log_debug(format!("[net] connection closed to {}: {:?}", peer_id, cause));
         }
 
         SwarmEvent::Behaviour(ClientBehaviourEvent::RelayClient(
             relay::client::Event::ReservationReqAccepted { relay_peer_id, .. }
         )) => {
-            async_println(format!("[relay] reservation accepted via {}", relay_peer_id)).await?;
+            log_debug(format!("[relay] reservation accepted via {}", relay_peer_id));
             swarm.behaviour_mut().rendezvous.register(
                 rendezvous::Namespace::from_static(CHAT_NAMESPACE),
                 server_peer_id,
                 None,
             )?;
-            async_println("[relay] re-registered with rendezvous (circuit address included)".to_string()).await?;
+            async_println("[relay] ready".to_string()).await?;
         }
 
         _ => {}
