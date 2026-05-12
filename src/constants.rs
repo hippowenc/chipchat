@@ -9,6 +9,7 @@ pub const VM_PEER_ID: &str = "12D3KooWAuU6Li5sUaWncaN3LQmdSw2HyofJ52GVaWmvTeum7D
 
 // network behaviour tuning
 pub const LISTEN_ADDR: &str = "/ip4/0.0.0.0/udp/0/quic-v1";
+pub const LISTEN_ADDR_TCP: &str = "/ip4/0.0.0.0/tcp/0";
 pub const CHAT_NAMESPACE: &str = "chat";
 pub const DISCOVERY_INTERVAL_SECS: u64 = 30;
 pub const IDLE_TIMEOUT_SECS: u64 = 300;

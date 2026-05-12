@@ -31,6 +31,7 @@ use network::behaviour::{build_gossipsub, ClientBehaviour};
 use network::gossip::chat_topic;
 use network::chat;
 use user::user::User;
+use libp2p::{noise, tcp, yamux};
 
 use libp2p_stream as stream;
 use crate::network::audio;
@@ -72,6 +73,11 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
     let mut swarm = SwarmBuilder::with_existing_identity(libp2p_keypair.clone())
         .with_tokio()
+        .with_tcp(
+            tcp::Config::default(),
+            noise::Config::new,
+            || yamux::Config::default(),
+        )?
         .with_quic()
         .with_dns()?
         .with_behaviour(|kp| ClientBehaviour {
@@ -90,6 +96,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .build();
 
     swarm.listen_on(LISTEN_ADDR.parse()?)?;
+    swarm.listen_on(LISTEN_ADDR_TCP.parse()?)?;
     swarm.behaviour_mut().gossipsub.subscribe(&chat_topic())?;
 
     let server_addr: Multiaddr =
