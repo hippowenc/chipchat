@@ -1,4 +1,4 @@
-use libp2p::{gossipsub, identify, rendezvous, dcutr, swarm::NetworkBehaviour};
+use libp2p::{gossipsub, identify, rendezvous, relay, dcutr, swarm::NetworkBehaviour};
 use libp2p_stream as stream;
 use crate::constants::{GOSSIP_MESH_D, GOSSIP_MESH_D_LO, GOSSIP_MESH_D_HI, GOSSIP_MESH_D_OUT};
 
@@ -6,6 +6,7 @@ use crate::constants::{GOSSIP_MESH_D, GOSSIP_MESH_D_LO, GOSSIP_MESH_D_HI, GOSSIP
 pub struct ClientBehaviour {
     pub identify: identify::Behaviour,
     pub rendezvous: rendezvous::client::Behaviour,
+    pub relay_client: relay::client::Behaviour,
     pub dcutr: dcutr::Behaviour,
     pub gossipsub: gossipsub::Behaviour,
     pub stream: stream::Behaviour,

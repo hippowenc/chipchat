@@ -233,6 +233,15 @@ pub async fn handle_swarm_event(
         )) => {
             async_println("registered with rendezvous server".to_string()).await?;
             *registered = true;
+            //listen for inbound connections via relay
+            let relay_addr = format!(
+                "/ip4/{}/udp/{}/quic-v1/p2p/{}/p2p-circuit",
+                VM_IP, VM_LISTENING_PORT, VM_PEER_ID
+            );
+            if let Ok(addr) = relay_addr.parse() {
+                let _ = swarm.listen_on(addr);
+                async_println("listening for inbound connections via relay".to_string()).await?;
+            }
             print_prompt().await?;
         }
 

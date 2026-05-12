@@ -80,12 +80,14 @@ async fn main() -> Result<(), Box<dyn Error>> {
         )?
         .with_quic()
         .with_dns()?
-        .with_behaviour(|kp| ClientBehaviour {
+        .with_relay_client(noise::Config::new, || yamux::Config::default())?
+        .with_behaviour(|kp, relay_client| ClientBehaviour {
             identify: identify::Behaviour::new(
                 identify::Config::new("/chat/1.0.0".to_string(), kp.public())
                     .with_agent_version("chat-client".to_string()),
             ),
             rendezvous: rendezvous::client::Behaviour::new(kp.clone()),
+            relay_client,
             dcutr: dcutr::Behaviour::new(kp.public().to_peer_id()),
             gossipsub: build_gossipsub(),
             stream: stream::Behaviour::new(),

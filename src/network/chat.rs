@@ -29,10 +29,14 @@ pub async fn start_chat(
     mut control: Control,
     state_tx: mpsc::Sender<StateEvent>,
 ) -> Result<ChatSession, Box<dyn std::error::Error>> {
+    let _ = async_println(format!("[chat] opening stream to {}...", peer_id)).await;
+
     let stream = control
         .open_stream(peer_id, StreamProtocol::new(CHAT_PROTOCOL))
         .await
         .map_err(|e| format!("failed to open chat stream to {}: {}", peer_id, e))?;
+
+    let _ = async_println(format!("[chat] stream opened to {}", peer_id)).await;
 
     let (reader, mut writer) = stream.split();
 
