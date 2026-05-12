@@ -240,20 +240,19 @@ pub async fn handle_swarm_event(
             rendezvous::client::Event::Registered { .. },
         )) => {
             async_println("registered with rendezvous server".to_string()).await?;
-            *registered = true;
-            //listen for inbound connections via relay
-            let relay_addr = format!(
-                "/ip4/{}/udp/{}/quic-v1/p2p/{}/p2p-circuit",
-                VM_IP, VM_LISTENING_PORT, VM_PEER_ID
-            );
-            if let Ok(addr) = relay_addr.parse() {
-                match swarm.listen_on(addr) {
-                    Ok(id) => async_println(format!("[relay] reservation requested (listener
-                    {:?})", id)).await?,
-                    Err(e) => async_println(format!("[relay] listen_on failed: {}",
-                                                    e)).await?,
+            if !*registered {
+                *registered = true;
+                let relay_addr = format!(
+                    "/ip4/{}/udp/{}/quic-v1/p2p/{}/p2p-circuit",
+                    VM_IP, VM_LISTENING_PORT, VM_PEER_ID
+                );
+                if let Ok(addr) = relay_addr.parse() {
+                    match swarm.listen_on(addr) {
+                        Ok(id) => async_println(format!("[relay] reservation requested (listener {:?})", id)).await?,
+                        Err(e) => async_println(format!("[relay] listen_on failed: {}", e)).await?,
+                    }
+                    async_println("listening for inbound connections via relay".to_string()).await?;
                 }
-                async_println("listening for inbound connections via relay".to_string()).await?;
             }
             print_prompt().await?;
         }
