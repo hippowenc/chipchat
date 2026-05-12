@@ -8,7 +8,7 @@ use libp2p::{
     futures::StreamExt,
 };
 use std::time::Duration;
-use finalproject_lib::constants::VM_LISTENING_PORT;
+use finalproject_lib::constants::{VM_LISTENING_PORT, IDLE_TIMEOUT_SECS};
 
 #[derive(NetworkBehaviour)]
 struct ServerBehaviour {
@@ -31,6 +31,11 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
     let mut swarm = SwarmBuilder::with_existing_identity(keypair.clone())
         .with_tokio()
+        .with_tcp(
+            tcp::Config::default(),
+            noise::Config::new,
+            || yamux::Config::default(),
+        )?
         .with_quic()
         .with_dns()?
         .with_behaviour(|kp| ServerBehaviour {
@@ -43,12 +48,13 @@ async fn main() -> Result<(), Box<dyn Error>> {
             relay: relay::Behaviour::new(kp.public().to_peer_id(), relay::Config::default()),
         })?
         .with_swarm_config(|cfg| {
-            cfg.with_idle_connection_timeout(Duration::from_secs(300))
+            cfg.with_idle_connection_timeout(Duration::from_secs(IDLE_TIMEOUT_SECS))
         })
         .build();
 
     let port: u16 = VM_LISTENING_PORT.parse()?;
     swarm.listen_on(format!("/ip4/0.0.0.0/udp/{}/quic-v1", port).parse()?)?;
+    swarm.listen_on(format!("/ip4/0.0.0.0/tcp/{}", port).parse()?)?;
 
     println!("Server PeerId: {}", swarm.local_peer_id());
     println!("Listening on port {}", port);
