@@ -31,10 +31,13 @@ pub async fn start_chat(
 ) -> Result<ChatSession, Box<dyn std::error::Error>> {
     let _ = async_println(format!("[chat] opening stream to {}...", peer_id)).await;
 
-    let stream = control
-        .open_stream(peer_id, StreamProtocol::new(CHAT_PROTOCOL))
+    let stream = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        control.open_stream(peer_id, StreamProtocol::new(CHAT_PROTOCOL))
+    )
         .await
-        .map_err(|e| format!("failed to open chat stream to {}: {}", peer_id, e))?;
+        .map_err(|_| format!("timed out opening stream to {}", peer_id))?
+        .map_err(|e| format!("failed to open stream to {}: {}", peer_id, e))?;
 
     let _ = async_println(format!("[chat] stream opened to {}", peer_id)).await;
 

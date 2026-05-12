@@ -82,10 +82,14 @@ pub async fn start_call(
     state_tx: mpsc::Sender<StateEvent>,
 ) -> Result<AudioCall, Box<dyn std::error::Error>> {
     //open a direct stream to the peer using our audio protocol
-    let stream = control
-        .open_stream(peer_id, StreamProtocol::new(AUDIO_PROTOCOL))
+    // in chat::start_chat and audio::start_call
+    let stream = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        control.open_stream(peer_id, StreamProtocol::new(AUDIO_PROTOCOL))
+    )
         .await
-        .map_err(|e| format!("failed to open audio stream to {}: {}", peer_id, e))?;
+        .map_err(|_| format!("timed out opening stream to {}", peer_id))?
+        .map_err(|e| format!("failed to open stream to {}: {}", peer_id, e))?;
 
     let (mut reader, mut writer) = stream.split();
 
