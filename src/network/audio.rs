@@ -311,6 +311,7 @@ async fn capture_audio(
     let stream = device.build_input_stream(
         &config,
         move |data: &[f32], _| {
+            eprintln!("[audio] capture callback size: {}", data.len());
             if let Ok(tx) = sample_tx_clone.lock() {
                 let mono: Vec<f32> = if channels == 1 {
                     data.to_vec()
