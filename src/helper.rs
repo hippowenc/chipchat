@@ -243,11 +243,16 @@ pub async fn handle_swarm_event(
             *registered = true;
             //listen for inbound connections via relay
             let relay_addr = format!(
-                "/ip4/{}/tcp/{}/p2p/{}/p2p-circuit",
+                "/ip4/{}/udp/{}/quic-v1/p2p/{}/p2p-circuit",
                 VM_IP, VM_LISTENING_PORT, VM_PEER_ID
             );
             if let Ok(addr) = relay_addr.parse() {
-                let _ = swarm.listen_on(addr);
+                match swarm.listen_on(addr) {
+                    Ok(id) => async_println(format!("[relay] reservation requested (listener
+                    {:?})", id)).await?,
+                    Err(e) => async_println(format!("[relay] listen_on failed: {}",
+                                                    e)).await?,
+                }
                 async_println("listening for inbound connections via relay".to_string()).await?;
             }
             print_prompt().await?;
@@ -334,6 +339,12 @@ pub async fn handle_swarm_event(
             relay::client::Event::ReservationReqAccepted { relay_peer_id, .. }
         )) => {
             async_println(format!("[relay] reservation accepted via {}", relay_peer_id)).await?;
+            swarm.behaviour_mut().rendezvous.register(
+                rendezvous::Namespace::from_static(CHAT_NAMESPACE),
+                server_peer_id,
+                None,
+            )?;
+            async_println("[relay] re-registered with rendezvous (circuit address included)".to_string()).await?;
         }
 
         _ => {}

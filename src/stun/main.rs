@@ -53,6 +53,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .build();
 
     let port: u16 = VM_LISTENING_PORT.parse()?;
+    swarm.add_external_address(format!("/ip4/{}/udp/{}/quic-v1", finalproject_lib::constants::VM_IP, port).parse()?);
+    swarm.add_external_address(format!("/ip4/{}/tcp/{}", finalproject_lib::constants::VM_IP, port).parse()?);
     swarm.listen_on(format!("/ip4/0.0.0.0/udp/{}/quic-v1", port).parse()?)?;
     swarm.listen_on(format!("/ip4/0.0.0.0/tcp/{}", port).parse()?)?;
 
