@@ -1,7 +1,7 @@
 use alloy_signer::Signer;
 use alloy_signer_local::PrivateKeySigner;
 use alloy_primitives::Address;
-use crate::crypto::message::{Message, Msg_type};
+use crate::crypto::message::{Message, MsgType};
 pub struct User{
     pub address: Address,
     pub signer: PrivateKeySigner,
@@ -20,7 +20,7 @@ impl User{
         let to_sign = format!("{}:{}", payload, self.address);
         let signature = self.signer.sign_message(to_sign.as_bytes()).await?;
         Ok(Message{
-            msg_type: Msg_type::NewChat,
+            msg_type: MsgType::NewChat,
             payload,
             addr: self.address,
             signature: signature.to_string(),

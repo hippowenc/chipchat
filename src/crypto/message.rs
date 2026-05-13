@@ -2,14 +2,14 @@ use alloy_primitives::{Address, Signature};
 use serde::{Serialize, Deserialize};
 
 #[derive(Serialize, Deserialize, Debug)]
-pub enum Msg_type{
+pub enum MsgType {
     Hello,
     NewChat,
 }
 
 #[derive(Serialize, Deserialize, Debug)]
 pub struct Message {
-    pub msg_type: Msg_type,
+    pub msg_type: MsgType,
     pub payload: String,
     pub addr: Address,
     pub signature: String,
