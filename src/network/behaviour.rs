@@ -12,15 +12,6 @@ pub struct ClientBehaviour {
     pub stream: stream::Behaviour,
 }
 
-fn content_id(msg: &gossipsub::Message) -> gossipsub::MessageId {
-    let mut h: u64 = 14_695_981_039_346_656_037;
-    for &b in &msg.data {
-        h ^= b as u64;
-        h = h.wrapping_mul(1_099_511_628_211);
-    }
-    gossipsub::MessageId::from(h.to_be_bytes().to_vec())
-}
-
 pub fn build_gossipsub() -> gossipsub::Behaviour {
     use std::collections::hash_map::DefaultHasher;
     use std::hash::{Hash, Hasher};
