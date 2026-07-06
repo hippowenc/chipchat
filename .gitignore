@@ -20,3 +20,6 @@ Cargo.lock
 src/user/*.key
 src/user/names.txt
 src/logs.txt
+
+# Added by Owen
+.idea/*
